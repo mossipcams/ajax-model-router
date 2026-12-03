@@ -36,9 +36,9 @@ UNSUPPORTED_PROMPT_FIELDS = ("prompt", "prompt_path", "prompt_file")
 
 # Local (Swift/Qwen) runs take 10-25s per tool call when healthy; every 900s timeout
 # was killed mid-work (idle <60s) at 14-54 calls, short of the 80-call budget.
-# 1800s lets the budget, not the clock, end slow runs. See README "Calibrating Swift budgets".
+# 2700s lets the budget, not the clock, end slow runs. See README "Calibrating Swift budgets".
 DEFAULT_TIMEOUT_SECONDS = 900
-LOCAL_TIMEOUT_SECONDS = 1800
+LOCAL_TIMEOUT_SECONDS = 2700  # 45 min
 
 
 def default_timeout_seconds(model):

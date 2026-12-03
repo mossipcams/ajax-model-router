@@ -682,12 +682,12 @@ def run_acpx(args):
 
 # Local Qwen goes silent while it re-reads a tool result and thinks before streaming;
 # healthy gaps measured 64-420s (median ~150s, Nov 13-16 2026), so 60s flagged
-# working runs as stalled. 300s still flags a real hang early in the 1800s timeout.
+# working runs as stalled. Local is now 2700s (45 min).
 DEFAULT_STALL_SECONDS = 60.0
 # How long a local delegate may be quiet before we check its server is still up,
 # and the spacing between checks. Two failed checks in a row end the run.
 LOCAL_LIVENESS_SECONDS = float(os.environ.get("AJAX_ROUTER_LOCAL_LIVENESS_SECONDS") or 60.0)
-LOCAL_STALL_SECONDS = 300.0
+LOCAL_STALL_SECONDS = 2700.0  # 45 min
 
 
 def main():
@@ -700,7 +700,7 @@ def main():
     parser.add_argument(
         "--timeout-seconds",
         type=float,
-        help="default: 1800 for local/ models, else 900",
+        help="default: 2700 for local/ models, else 900",
     )
     parser.add_argument("--term-grace-seconds", type=float, default=5)
     parser.add_argument(
@@ -728,7 +728,7 @@ def main():
         "--stall-seconds",
         type=float,
         help="seconds without ACP activity before emitting stalled "
-        "(default: 300 for local/ models, else 60)",
+        "(default: 2700 for local/ models, else 60)",
     )
     args = parser.parse_args()
     if args.timeout_seconds is None:

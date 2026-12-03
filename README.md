@@ -117,7 +117,7 @@ chain-of-thought, no raw task contents.
 
 Every run writes a `stats tool_calls=N elapsed=Ns prompt_bytes=B outcome=...` line
 to `run/debug.log`. Swift (`local/` models) gets a soft budget of 80 tool calls
-(60-100+ per local delegation) in its prompt (`LOCAL_TOOL_CALL_BUDGET`) and a 1800s default timeout
+(60-100+ per local delegation) in its prompt (`LOCAL_TOOL_CALL_BUDGET`) and a 2700s default timeout
 (`LOCAL_TIMEOUT_SECONDS`; other models keep 900s).
 
 Measured on 77 logged runs (Oct 6-9 2026): 53 reported, 19 `TIMEOUT`, 5 provider
@@ -127,7 +127,7 @@ took p50 192s, p90 454s; only 4 exceeded 600s, so a longer timeout buys little.
 
 Re-measured on 16 local runs (Nov 12-16 2026): all 4 `TIMEOUT`s were killed mid-work
 (idle 6-55s) at 14-54 tool calls, short of the budget, with slow runs at 17-64s per
-call. At 900s the clock, not the budget, ended them, so local runs now get 1800s.
+call. At 900s the clock, not the budget, ended them, so local runs now get 2700s.
 Calls far above ~25s usually mean llama-server is re-processing the full prompt each
 turn (open for hybrid Qwen as of Nov 2026, llama.cpp #22746); fix the server, not the
 timeout.
