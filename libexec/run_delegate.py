@@ -624,6 +624,73 @@ def unavailable_signature(text):
     return ""
 
 
+def _git_run(args, cwd):
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def git_state(cwd):
+    cwd = Path(cwd)
+    inside = _git_run(["rev-parse", "--is-inside-work-tree"], cwd)
+    if inside.stdout.strip() != "true":
+        return None
+    branch_result = _git_run(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
+    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else None
+    head_result = _git_run(["rev-parse", "-q", "--verify", "HEAD"], cwd)
+    head = head_result.stdout.strip() if head_result.returncode == 0 else None
+    upstream_result = _git_run(["rev-parse", "-q", "--verify", "@{u}"], cwd)
+    upstream = upstream_result.stdout.strip() if upstream_result.returncode == 0 else None
+    stash_result = _git_run(["stash", "list", "--format=%H"], cwd)
+    return {
+        "branch": branch,
+        "head": head,
+        "upstream": upstream,
+        "stash": stash_result.stdout,
+    }
+
+
+def git_violations(cwd, before, after):
+    if before is None or after is None:
+        return []
+    cwd = Path(cwd)
+    violations = []
+    if before["branch"] != after["branch"]:
+        violations.append("branch changed")
+    if before["head"] and after["head"]:
+        if (
+            _git_run(
+                ["merge-base", "--is-ancestor", before["head"], after["head"]],
+                cwd,
+            ).returncode
+            != 0
+        ):
+            violations.append("history rewritten")
+        if (
+            _git_run(
+                ["rev-list", "--merges", f"{before['head']}..{after['head']}"],
+                cwd,
+            ).stdout.strip()
+        ):
+            violations.append("merge commit created")
+    if before["upstream"] and after["upstream"]:
+        if (
+            _git_run(
+                ["merge-base", "--is-ancestor", before["upstream"], after["upstream"]],
+                cwd,
+            ).returncode
+            != 0
+        ):
+            violations.append("force-push")
+    if before["stash"] != after["stash"]:
+        violations.append("shared stash touched")
+    return violations
+
+
 def run_acpx(args):
     debug = debug_log_path(args.raw_log)
     executable = acpx_path()
@@ -743,7 +810,23 @@ def main():
     if not 0 < args.stall_seconds <= 3600:
         parser.error("--stall-seconds must be between 0 and 3600")
 
-    return run_acpx(args)
+    before = git_state(Path.cwd())
+    exit_code = run_acpx(args)
+    after = git_state(Path.cwd())
+    violations = git_violations(Path.cwd(), before, after)
+    if violations:
+        summary = "; ".join(violations)
+        debug = debug_log_path(args.raw_log)
+        failed_report(
+            args.report,
+            "GIT_GUARD",
+            summary,
+            raw_log=args.raw_log,
+            debug_log=debug,
+        )
+        emit_debug(debug, summary)
+        return 1
+    return exit_code
 
 
 if __name__ == "__main__":
