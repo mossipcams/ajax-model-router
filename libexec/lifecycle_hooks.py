@@ -408,7 +408,11 @@ def _execute_once(ctx):
         ctx["task_id"],
         "--task",
         _task_label(ctx),
+        "--risk",
+        ctx["risk"],
     ]
+    for path in ctx["allowed_files"]:
+        command.extend(["--scope", path])
     if tool == "codex":
         command.extend(["--sandbox", ctx.get("sandbox") or "workspace-write"])
         if ctx.get("reasoning_effort"):
@@ -416,6 +420,8 @@ def _execute_once(ctx):
         else:
             command.extend(["--reasoning-effort", "xhigh"])
 
+    ajax_run = run / "ajax_run.json"
+    ajax_run.unlink(missing_ok=True)
     process = None
     stdout_tail_parts = []
     try:
@@ -456,6 +462,9 @@ def _execute_once(ctx):
         "stderr_tail": (result.stderr or "")[-2000:],
     }
     ctx["artifacts"]["token_usage"] = ctx["artifacts"].get("token_usage") or "UNKNOWN"
+    if ajax_run.is_file():
+        # run-delegate ran the delegate as an Ajax child run; the parent opens it by handle.
+        ctx["artifacts"]["ajax_run"] = json.loads(ajax_run.read_text())
     if result.returncode not in (0,) and not report.is_file():
         raise HookError(
             f"delegate transport failed ({result.returncode}): "

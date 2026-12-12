@@ -269,6 +269,16 @@ child gets live status from its acpx JSON stream (not from polling
 `libexec/cursor_acp_filter.py` so unsupported `cursor/*` extension RPCs are
 answered locally instead of killing the acpx turn.
 
+Inside an Ajax task (`AJAX_DELEGATE_TOKEN` set and `ajax` on PATH), execute
+(`scripts/run-delegate`, whether called by `run-transaction` or directly) runs
+the delegate through `ajax delegate spawn --wait` as an Ajax child run (its own
+chat, transcript, approvals and sandbox) instead of starting acpx. Ajax shows
+the child run itself, so no `subagent_status` NDJSON is emitted;
+`run/ajax_run.json` (and `artifacts.ajax_run` under `run-transaction`) holds its
+`run_id` and `session_handle`. The git guard, report parsing and fallback chain
+work as before. If Ajax is unreachable before a run exists (exit 3), execute
+uses acpx.
+
 Run every dispatch as a background command: start `scripts/run-transaction` (or
 `scripts/run-delegate`) with the harness's background option (Claude Code: Bash
 `run_in_background: true`). Then arm a live status watch on that background

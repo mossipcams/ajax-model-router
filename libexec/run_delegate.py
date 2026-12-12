@@ -2,6 +2,7 @@
 """Run router delegates through acpx (ACP client) for cursor, codex, pi, and claude."""
 
 import argparse
+import json
 import os
 import queue
 import re
@@ -691,6 +692,85 @@ def git_violations(cwd, before, after):
     return violations
 
 
+# Ajax child-run failures meaning the local model server died; mapped to SERVER_DOWN
+# so the router's fallback walk treats them like an acpx run's.
+_SERVER_DOWN = re.compile(r"SERVER_DOWN|server (went|is) down", re.I)
+
+
+def run_ajax(args):
+    """Run the delegate as an Ajax child run. None means not inside Ajax: use acpx.
+
+    Ajax injects AJAX_DELEGATE_TOKEN into task sessions only, so children never nest.
+    The child is a full Ajax chat (own transcript, approvals, sandbox) and Ajax shows
+    it, so no subagent_status NDJSON is emitted here.
+    """
+    ajax = shutil.which("ajax")
+    if not (os.environ.get("AJAX_DELEGATE_TOKEN") and ajax):
+        return None
+    debug = debug_log_path(args.raw_log)
+    args.raw_log.parent.mkdir(parents=True, exist_ok=True)
+    message = args.raw_log.with_suffix(args.raw_log.suffix + ".message")
+    message.unlink(missing_ok=True)
+    routing = {"task_id": args.parent_task_id, "risk": args.risk, "run_id": args.run_id}
+    command = [ajax, "delegate", "spawn", "--harness", args.tool, "--model", args.model,
+               "--prompt-file", str(args.prompt)]
+    for path in args.scope:
+        command.extend(["--scope", path])
+    command.extend([
+        "--routing", json.dumps({k: v for k, v in routing.items() if v}),
+        "--report", str(args.report), "--wait",
+        "--timeout", f"{args.timeout_seconds:g}", "--message-out", str(message),
+    ])
+    try:
+        result = subprocess.run(command, text=True, capture_output=True)
+    except OSError as error:
+        emit_debug(debug, f"ajax delegate unavailable ({error}); using acpx")
+        return None
+    if result.returncode == 3:
+        # Exit 3 only happens before a run exists, so acpx cannot double-run it.
+        emit_debug(debug, f"ajax delegate unavailable ({result.stderr.strip()}); using acpx")
+        return None
+    args.raw_log.write_text(result.stdout)
+    row = {}
+    for line in result.stdout.splitlines():
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            row = parsed
+    run_id = row.get("run_id")
+    if run_id:
+        (args.raw_log.parent / "ajax_run.json").write_text(
+            json.dumps({"run_id": run_id, "session_handle": row.get("session_handle")}) + "\n"
+        )
+    text = message.read_text(errors="replace") if message.is_file() else ""
+    code = result.returncode
+    emit_debug(debug, f"ajax run={run_id} tool={args.tool} model={args.model} exit={code}")
+    if code == 0:
+        code = extract_report_text(text, args.raw_log, args.report)
+        emit_debug(debug, f"extract-report exit={code}")
+        return code
+    if code == 124:
+        # --timeout elapsed but the child is still alive in Ajax.
+        if run_id:
+            subprocess.run([ajax, "delegate", "cancel", run_id], text=True, capture_output=True)
+        reason = "TIMEOUT"
+        detail = f"ajax child run exceeded {args.timeout_seconds:g}s; cancelled"
+    else:
+        detail = " ".join((text or result.stderr or "ajax delegate failed").split())[:500]
+        signature = unavailable_signature(detail)
+        if signature:
+            reason, detail = "TOOL_UNAVAILABLE", f"{args.tool}/{args.model} unavailable: {signature}"
+        elif _SERVER_DOWN.search(detail):
+            reason = "SERVER_DOWN"
+        else:
+            reason = "DELEGATE_FAILED"
+    emit_debug(debug, f"failure reason={reason} message={detail}")
+    failed_report(args.report, reason, detail, raw_log=args.raw_log, debug_log=debug)
+    return code
+
+
 def run_acpx(args):
     debug = debug_log_path(args.raw_log)
     executable = acpx_path()
@@ -792,6 +872,10 @@ def main():
         help="short task label for subagent_status events",
     )
     parser.add_argument(
+        "--scope", action="append", default=[], help="allowed path, passed to ajax delegate"
+    )
+    parser.add_argument("--risk", help="routing risk, passed to ajax delegate")
+    parser.add_argument(
         "--stall-seconds",
         type=float,
         help="seconds without ACP activity before emitting stalled "
@@ -811,7 +895,9 @@ def main():
         parser.error("--stall-seconds must be between 0 and 3600")
 
     before = git_state(Path.cwd())
-    exit_code = run_acpx(args)
+    exit_code = run_ajax(args)
+    if exit_code is None:
+        exit_code = run_acpx(args)
     after = git_state(Path.cwd())
     violations = git_violations(Path.cwd(), before, after)
     if violations:
