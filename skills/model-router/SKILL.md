@@ -275,7 +275,9 @@ the delegate through `ajax delegate spawn --wait` as an Ajax child run (its own
 chat, transcript, approvals and sandbox) instead of starting acpx. Ajax shows
 the child run itself, so no `subagent_status` NDJSON is emitted;
 `run/ajax_run.json` (and `artifacts.ajax_run` under `run-transaction`) holds its
-`run_id` and `session_handle`. The git guard, report parsing and fallback chain
+`run_id` and `session_handle`. The timeout becomes the child's Ajax `--budget`
+(counted from when it starts running; the client wait is 4x that to cover
+queue time), and `--sandbox read-only` becomes `--access read-only`. The git guard, report parsing and fallback chain
 work as before. If Ajax is unreachable before a run exists (exit 3), execute
 uses acpx.
 

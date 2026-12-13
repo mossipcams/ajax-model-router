@@ -25,6 +25,9 @@ with open(os.environ["FAKE_CALLS"], "a") as f:
     f.write(json.dumps(["ajax", *sys.argv[1:]]) + "\n")
 if sys.argv[2] == "spawn":
     args = sys.argv[1:]
+    if os.environ.get("FAKE_OLD_AJAX") and ("--budget" in args or "--access" in args):
+        print("ajax: error: unrecognized arguments: --budget", file=sys.stderr)
+        sys.exit(2)
     open(args[args.index("--message-out") + 1], "w").write(os.environ.get("FAKE_MESSAGE", ""))
     print(json.dumps({"run_id": "ajx-1", "session_handle": "sess-1", "state": "done"}))
     sys.exit(int(os.environ["FAKE_EXIT"]))
@@ -88,14 +91,14 @@ class AjaxDelegateTests(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
-    def run_delegate(self, exit_code, message="", **env):
+    def run_delegate(self, exit_code, message="", extra=(), timeout="30", **env):
         merged = {**self.env, "FAKE_EXIT": str(exit_code), "FAKE_MESSAGE": message, **env}
         merged = {k: v for k, v in merged.items() if v is not None}
         result = subprocess.run(
             [*RUNNER, "--tool", "pi", "--model", "test-model", "--prompt", str(self.prompt),
              "--raw-log", str(self.run_dir / "raw.log"), "--report", str(self.run_dir / "report.yaml"),
-             "--timeout-seconds", "30", "--run-id", "run_t", "--parent-task-id", "t",
-             "--risk", "low", "--scope", "a.py", "--scope", "b.py"],
+             "--timeout-seconds", timeout, "--run-id", "run_t", "--parent-task-id", "t",
+             "--risk", "low", "--scope", "a.py", "--scope", "b.py", *extra],
             cwd=self.repo, env=merged, text=True, capture_output=True,
         )
         report = self.run_dir / "report.yaml"
@@ -108,7 +111,9 @@ class AjaxDelegateTests(unittest.TestCase):
         spawn = self.call_log()[0]
         self.assertEqual(spawn[:3], ["ajax", "delegate", "spawn"])
         self.assertEqual(spawn[spawn.index("--harness") + 1], "pi")
-        self.assertEqual(spawn[spawn.index("--timeout") + 1], "30")
+        self.assertEqual(spawn[spawn.index("--budget") + 1], "30")
+        self.assertEqual(spawn[spawn.index("--timeout") + 1], "120")
+        self.assertNotIn("--access", spawn)
         self.assertEqual([spawn[i + 1] for i, a in enumerate(spawn) if a == "--scope"], ["a.py", "b.py"])
         self.assertIn("--wait", spawn)
         self.assertEqual(
@@ -121,6 +126,32 @@ class AjaxDelegateTests(unittest.TestCase):
             json.loads((self.run_dir / "ajax_run.json").read_text()),
             {"run_id": "ajx-1", "session_handle": "sess-1"},
         )
+
+    def test_read_only_sandbox_passes_access(self):
+        self.run_delegate(0, REPORT_MESSAGE, extra=["--sandbox", "read-only"])
+        spawn = self.call_log()[0]
+        self.assertEqual(spawn[spawn.index("--access") + 1], "read-only")
+
+    def test_budget_is_integer_in_range_and_below_client_timeout(self):
+        for timeout, budget in (("0.4", 1), ("90.2", 91), ("86400", 86400)):
+            self.calls.unlink(missing_ok=True)
+            self.run_delegate(0, REPORT_MESSAGE, timeout=timeout)
+            spawn = self.call_log()[0]
+            self.assertEqual(int(spawn[spawn.index("--budget") + 1]), budget)
+            self.assertGreater(float(spawn[spawn.index("--timeout") + 1]), budget)
+
+    def test_old_ajax_retries_once_without_new_flags(self):
+        result, report = self.run_delegate(
+            0, REPORT_MESSAGE, extra=["--sandbox", "read-only"], FAKE_OLD_AJAX="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("STATUS: COMPLETE", report)
+        first, second = self.call_log()
+        self.assertIn("--budget", first)
+        self.assertIn("--access", first)
+        self.assertNotIn("--budget", second)
+        self.assertNotIn("--access", second)
+        self.assertEqual(second[second.index("--timeout") + 1], "30")
 
     def test_exit_1_fails_with_detail(self):
         result, report = self.run_delegate(1, "harness crashed: boom")
