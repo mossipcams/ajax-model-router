@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 import queue
 import re
@@ -695,6 +696,7 @@ def git_violations(cwd, before, after):
 # Ajax child-run failures meaning the local model server died; mapped to SERVER_DOWN
 # so the router's fallback walk treats them like an acpx run's.
 _SERVER_DOWN = re.compile(r"SERVER_DOWN|server (went|is) down", re.I)
+AJAX_QUEUE_FACTOR = 4
 
 
 def run_ajax(args):
@@ -718,11 +720,28 @@ def run_ajax(args):
         command.extend(["--scope", path])
     command.extend([
         "--routing", json.dumps({k: v for k, v in routing.items() if v}),
-        "--report", str(args.report), "--wait",
-        "--timeout", f"{args.timeout_seconds:g}", "--message-out", str(message),
+        "--report", str(args.report), "--wait", "--message-out", str(message),
     ])
+    # Ajax starts --budget when the child starts running, so the client --timeout
+    # also covers queue time: room to wait behind up to 3 runs.
+    budget = min(max(math.ceil(args.timeout_seconds), 1), 86400)
+    wait = budget * AJAX_QUEUE_FACTOR
+    new_flags = ["--budget", str(budget)]
+    if args.sandbox == "read-only":
+        new_flags += ["--access", "read-only"]
     try:
-        result = subprocess.run(command, text=True, capture_output=True)
+        result = subprocess.run(
+            [*command, *new_flags, "--timeout", str(wait)], text=True, capture_output=True
+        )
+        if result.returncode == 2 and "unrecognized arguments" in result.stderr:
+            # ponytail: Ajax older than --access/--budget; drop once it has deployed.
+            # Same as before this change: read-only was never enforced on this path.
+            emit_debug(debug, "ajax delegate lacks --access/--budget; retrying without "
+                       f"(sandbox={args.sandbox} not enforced)")
+            wait = args.timeout_seconds
+            result = subprocess.run(
+                [*command, "--timeout", f"{wait:g}"], text=True, capture_output=True
+            )
     except OSError as error:
         emit_debug(debug, f"ajax delegate unavailable ({error}); using acpx")
         return None
@@ -756,7 +775,7 @@ def run_ajax(args):
         if run_id:
             subprocess.run([ajax, "delegate", "cancel", run_id], text=True, capture_output=True)
         reason = "TIMEOUT"
-        detail = f"ajax child run exceeded {args.timeout_seconds:g}s; cancelled"
+        detail = f"ajax child run exceeded {wait:g}s; cancelled"
     else:
         detail = " ".join((text or result.stderr or "ajax delegate failed").split())[:500]
         signature = unavailable_signature(detail)
@@ -854,7 +873,7 @@ def main():
         "--sandbox",
         choices=("read-only", "workspace-write"),
         default="workspace-write",
-        help="retained for router contract; not forwarded to acpx ACP in this transport",
+        help="read-only is forwarded to ajax delegate as --access read-only; not forwarded to acpx",
     )
     parser.add_argument(
         "--reasoning-effort",
