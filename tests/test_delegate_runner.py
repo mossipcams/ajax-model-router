@@ -15,6 +15,9 @@ CHECK = ROOT / "scripts" / "check-report"
 EXTRACT = ROOT / "scripts" / "extract-report"
 RUNNER = ROOT / "scripts" / "run-delegate"
 
+# Inside an Ajax task this token makes the runner start real delegates.
+os.environ.pop("AJAX_DELEGATE_TOKEN", None)
+
 from libexec.acpx_events import (
     classify_connection_closed,
     is_connection_closed_message,
