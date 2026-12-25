@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """analyze-task CLI output: execution block, SCOPE/VERIFY mapping, sensor fallback."""
 
+import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "libexec"))
 
+import semantic  # noqa: E402
 from semantic import run_analyze_task  # noqa: E402
 from semantic.analyzer import DisabledSemanticAnalyzer  # noqa: E402
 from semantic.schema import RouteDecision  # noqa: E402
@@ -138,6 +141,32 @@ class AnalyzeTaskTests(unittest.TestCase):
         self.assertIn("before emitting `EXECUTION`", skill)
         self.assertIn("Skip `analyze-task` for `R-PARENT`", skill)
         self.assertIn("Do **not** call `analyze-task` from", skill)
+
+    def _cli_execution(self, down=frozenset(), **payload):
+        stdin = io.StringIO(json.dumps({"user_request": "fix typo", **payload}))
+        with (
+            mock.patch.object(semantic, "_known_down_routes", return_value=set(down)),
+            mock.patch("sys.stdin", stdin),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(semantic.analyze_task_main(["--execution"]), 0)
+        return json.loads(stdout.getvalue())
+
+    def test_local_reason_says_wait_when_busy(self):
+        reason = self._cli_execution()["REASON"]
+        self.assertIn("runs up to 3 at once, wait if busy", reason)
+        self.assertIn("FALLBACK only if it is down", reason)
+
+    def test_cli_never_falls_back_to_haiku(self):
+        self.assertEqual(self._cli_execution()["FALLBACK_CHAIN"], ["cursor/composer-2.5"])
+        self.assertEqual(self._cli_execution({"QWEN"})["AGENT"], "cursor")
+        explicit = self._cli_execution(explicit_model="claude-haiku-5-5")
+        self.assertEqual(explicit["AGENT"], "claude")
+
+    def test_cli_never_falls_back_to_codex(self):
+        execution = self._cli_execution({"QWEN", "CURSOR"}, user_request="fix auth token bypass")
+        self.assertEqual(execution["RISK"], "high")
+        self.assertNotEqual(execution["AGENT"], "codex")
 
 
 if __name__ == "__main__":

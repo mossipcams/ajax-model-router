@@ -162,13 +162,17 @@ def deterministic_default(
 ) -> tuple[str, str]:
     """QWEN first (local, cheap), then HAIKU, then CURSOR, then anything eligible."""
     if "QWEN" in eligible:
-        return "QWEN", "default implementation: local QWEN first"
+        return "QWEN", (
+            "default implementation: local QWEN first; runs up to 3 at once, "
+            "wait if busy; FALLBACK only if it is down"
+        )
     if "HAIKU" in eligible:
         return "HAIKU", "QWEN unavailable; fallback implementation"
     if "CURSOR" in eligible:
         return "CURSOR", "QWEN and HAIKU unavailable; fallback implementation"
-    if eligible:
-        return eligible[0], "only remaining eligible route"
+    remaining = [key for key in eligible if key not in EXPLICIT_ONLY]
+    if remaining:
+        return remaining[0], "only remaining eligible route"
     return "CURSOR", "no eligible routes; safe default"
 
 

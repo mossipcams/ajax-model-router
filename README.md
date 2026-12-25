@@ -98,12 +98,13 @@ Routes name registry keys; model IDs live only in the Model Registry table in
 | Scenario | Registry key |
 |---|---|
 | Any implementation, trivial or not (default) | `QWEN` |
-| QWEN unavailable | `HAIKU`, then `CURSOR` |
+| QWEN unavailable (down, not busy) | `CURSOR` |
 | Explicit user/model override | the requested model |
 | Explicit Codex ask (only way Codex is used) | `CODEX` |
 | Recorded spec/architecture uncertainty | `DEEPSEEK` |
-| Retry after failed QWEN/DEEPSEEK attempt | `HAIKU`, then `CURSOR` |
-| Retry after failed HAIKU / CURSOR attempt | the other one; never Opus or Astra |
+| Retry after failed QWEN/DEEPSEEK/HAIKU attempt | `CURSOR` |
+| Retry after failed CURSOR attempt | `QWEN`; never Opus or Astra |
+| Explicit Haiku ask (only way Haiku is used) | `HAIKU` |
 | High-risk (auth/security/session/PTY/data-loss) | never `DEEPSEEK` |
 | Pure Q&A / architecture planning | `parent` (no write) |
 | Orchestrator is opencode | `DEEPSEEK` only; high-risk or >2 files → STOP |
@@ -144,7 +145,7 @@ live instead of trusting the 15-minute health cache:
 
 - **Before routing**, `analyze-task` sends llama-server a 1-token completion
   (8s timeout, `AJAX_ROUTER_LOCAL_PROBE_TIMEOUT`). Unreachable, loading (503),
-  or too slow means QWEN is skipped and the task goes to HAIKU.
+  or too slow means QWEN is skipped and the task goes to CURSOR.
 - **During a run**, once the delegate has been quiet for 60s
   (`AJAX_ROUTER_LOCAL_LIVENESS_SECONDS`), the runner checks `/health` every 60s.
   Two failed checks end the run as `SERVER_DOWN`, mark the route down, and the

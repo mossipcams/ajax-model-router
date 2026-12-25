@@ -146,14 +146,14 @@ planning with no implementation write).
 | `R-EXPLICIT-MODEL` | Explicit user/model override | requested | requested | Always wins over the sensor |
 | `R-CODEX` | User explicitly asked Codex to implement | `codex` | `CODEX` | Always wins over the sensor |
 | `R-DEEPSEEK-SPEC` | Recorded unresolved specification or architecture uncertainty | `pi` | `DEEPSEEK` | Always wins over the sensor |
-| `R-RETRY-ESCALATE` | Retry after a failed attempt | `claude`/`cursor` | `HAIKU`/`CURSOR` | QWEN or DEEPSEEK → HAIKU (CURSOR if HAIKU is down); HAIKU → CURSOR; CURSOR → HAIKU. Never a premium model |
+| `R-RETRY-ESCALATE` | Retry after a failed attempt | `cursor`/`pi` | `CURSOR`/`QWEN` | QWEN, DEEPSEEK or HAIKU → CURSOR; CURSOR → QWEN. Never a premium model |
 | `R-QWEN` | No exception matched | `pi` | `QWEN` | Default implementation: always first (local, cheap) |
-| `R-HAIKU` | QWEN unavailable | `claude` | `HAIKU` | Preferred fallback implementation |
-| `R-CURSOR` | QWEN and HAIKU unavailable | `cursor` | `CURSOR` | Last-resort implementation |
+| `R-HAIKU` | Switched off: `analyze-task` never picks it | `claude` | `HAIKU` | Explicit user ask only; never fallback or retry |
+| `R-CURSOR` | QWEN unavailable (down, not busy) | `cursor` | `CURSOR` | Last-resort implementation |
 | `R-STOP` | Selected tool unavailable and every fallback exhausted; or task exceeds one bounded behavior | — | — | `FALLBACK: STOP` |
 
-Default implementation agent is `pi` / `QWEN`, with `claude` / `HAIKU`, then
-`cursor` / `CURSOR`, as its availability fallbacks. QWEN goes first for every
+Default implementation agent is `pi` / `QWEN`, with `cursor` / `CURSOR` as its
+availability fallback. QWEN goes first for every
 implementation task, trivial or not; divert only when an exception row above
 it matches. The semantic sensor is disabled and never picks the route.
 
@@ -169,7 +169,7 @@ finished within ~530s at p90; 5+ files timed out ~30%. Split anything larger int
 sequential slices of at most 4 files, each of which builds and verifies on its own,
 and dispatch each slice as its own `EXECUTION` with only that slice's context. If it
 cannot be sliced (a type change that only compiles across many files), route it to
-`HAIKU`; do not send it to `QWEN`.
+`CURSOR`; do not send it to `QWEN`.
 
 If the selected tool is unavailable, reroute once via `FALLBACK` to the next
 matching agent; never retry the same unavailable tool. `STOP` only when no
@@ -377,7 +377,7 @@ Parent-local. No delegate review lane.
 
 Accept when scope held, acceptance is demonstrated, and verification is
 meaningful. Use `REVISE` once for incomplete work inside scope. A failed
-`DEEPSEEK` round revises on `HAIKU` with findings; never pay for a second
+`DEEPSEEK` round revises on `CURSOR` with findings; never pay for a second
 `DEEPSEEK` attempt. Every revision — same tool or cross-tool — sends a full
 Dispatch prompt assembled by the parent (outcome, scope, acceptance,
 findings, and constraints). Use `DISCARD` for a rejected delta. After two failed

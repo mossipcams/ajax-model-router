@@ -146,6 +146,10 @@ def run_analyze_task(
     }
 
 
+# Never picked as a default, fallback, or retry; an explicit model ask still works.
+SWITCHED_OFF_ROUTES = {"HAIKU"}
+
+
 def _known_down_routes() -> set[str]:
     """Registry keys that are down: live probe for local routes, cache for the rest.
 
@@ -165,7 +169,7 @@ def analyze_task_main(argv=None) -> int:
     args = _parse_cli_args(argv)
     payload = _load_cli_payload(args)
     payload["unavailable_routes"] = sorted(
-        set(payload.get("unavailable_routes") or []) | _known_down_routes()
+        set(payload.get("unavailable_routes") or []) | _known_down_routes() | SWITCHED_OFF_ROUTES
     )
     output = run_analyze_task(payload)
     if args.execution:
