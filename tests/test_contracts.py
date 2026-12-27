@@ -120,7 +120,7 @@ class ContractTests(unittest.TestCase):
             cells = [cell.strip().strip("`") for cell in line.strip("|").split("|")]
             rows.append(cells)
         ids = [row[0] for row in rows]
-        self.assertLess(ids.index("R-DEEPSEEK-SPEC"), ids.index("R-QWEN"))
+        self.assertLess(ids.index("R-QWEN"), ids.index("R-DEEPSEEK-FALLBACK"))
         self.assertLess(ids.index("R-QWEN"), ids.index("R-HAIKU"))
         self.assertLess(ids.index("R-HAIKU"), ids.index("R-CURSOR"))
         self.assertNotIn("R-SENSOR", ids)

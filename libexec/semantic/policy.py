@@ -1,8 +1,8 @@
 """Deterministic routing policy — the sensor is advisory; it never picks the final model.
 
 Pipeline: facts → hard constraints (eligibility) → hard overrides → QWEN first,
-then DEEPSEEK, HAIKU, CURSOR. QWEN is local and cheap, so nothing diverts away from
-it except an explicit user ask, recorded spec uncertainty, or retry escalation.
+then DEEPSEEK, HAIKU, CURSOR. Only an explicit user ask diverts away from that order:
+retries, unclear specs, and high-risk tasks follow it too.
 """
 
 from __future__ import annotations
@@ -44,16 +44,9 @@ REGISTRY, BASE_URLS = load_registry()
 # Canonical route order (cheap → strongest), used for tie-breaking and logs.
 ROUTE_ORDER: tuple[str, ...] = ("DEEPSEEK", "QWEN", "HAIKU", "CURSOR", "CODEX")
 
-# Routes only an explicit user ask may select; never reached by fallback or retry.
-EXPLICIT_ONLY: frozenset[str] = frozenset({"CODEX"})
-
-# Retry after a failed attempt moves to the next cheap route, never to a premium one.
-RETRY_NEXT: dict[str, tuple[str, ...]] = {
-    "DEEPSEEK": ("HAIKU", "CURSOR"),
-    "QWEN": ("HAIKU", "CURSOR"),
-    "HAIKU": ("CURSOR",),
-    "CURSOR": ("HAIKU",),
-}
+# Every task tries these in order: local first, DEEPSEEK when local is unavailable.
+# CODEX is absent on purpose: only an explicit user ask may select it.
+DEFAULT_ORDER: tuple[str, ...] = ("QWEN", "DEEPSEEK", "HAIKU", "CURSOR")
 
 # Bare IDs (the part after "provider/") stay valid for explicit user overrides.
 MODEL_KEY_BY_ID: dict[str, str] = {
@@ -66,23 +59,12 @@ MODEL_KEY_BY_ID: dict[str, str] = {
 def fallback_chain(primary: str, eligible: tuple[str, ...]) -> tuple[str, ...]:
     """Routes to try, in order, when `primary` is unavailable (quota, auth, missing tool).
 
-    Stronger routes after the primary first, then cheaper ones; never the primary
-    itself, and never an explicit-only route (CODEX) unless it was the primary.
-    DEEPSEEK comes first after QWEN and is never a fallback for any other route.
+    The default order without the primary; explicit-only routes (CODEX) are never in it.
     """
     if primary not in ROUTE_ORDER:
         return ()
-    start = ROUTE_ORDER.index(primary)
-    ordered = ROUTE_ORDER[start + 1 :] + ROUTE_ORDER[:start]
-    if primary == "QWEN":
-        ordered = ("DEEPSEEK", *(key for key in ordered if key != "DEEPSEEK"))
-    return tuple(
-        key
-        for key in ordered
-        if key in eligible
-        and (key != "DEEPSEEK" or primary == "QWEN")
-        and key not in EXPLICIT_ONLY
-    )
+    return tuple(key for key in DEFAULT_ORDER if key != primary and key in eligible)
+
 
 @dataclass(frozen=True)
 class RoutingDecision:
@@ -127,12 +109,7 @@ class RoutingDecision:
 
 def has_hard_override(facts: RoutingFacts) -> bool:
     """True when a deterministic rule decides the route before any inference."""
-    return bool(
-        facts.explicit_model
-        or facts.user_asked_codex
-        or facts.recorded_spec_uncertainty
-        or (facts.is_retry and facts.previous_model_key in RETRY_NEXT)
-    )
+    return bool(facts.explicit_model or facts.user_asked_codex)
 
 
 def _risk_level(facts: RoutingFacts) -> str:
@@ -144,39 +121,22 @@ def _risk_level(facts: RoutingFacts) -> str:
 
 
 def eligible_routes(facts: RoutingFacts) -> tuple[str, ...]:
-    """Apply hard constraints: availability, then high-risk lane removal.
-
-    Explicit overrides and retry escalation are applied in `select_route`
-    before any sensor inference, so they never reach the fuzzy step.
-    """
-    routes = [
-        key
-        for key in ROUTE_ORDER
-        if key not in facts.unavailable_routes
-    ]
-    if facts.is_high_risk():
-        routes = [key for key in routes if key != "DEEPSEEK"]
-    return tuple(routes)
+    """Every registry route that is not known to be down."""
+    return tuple(key for key in ROUTE_ORDER if key not in facts.unavailable_routes)
 
 
 def deterministic_default(
     facts: RoutingFacts, eligible: tuple[str, ...]
 ) -> tuple[str, str]:
-    """QWEN first (local, cheap), then DEEPSEEK, HAIKU, CURSOR, then anything eligible."""
+    """QWEN first (local, cheap), then DEEPSEEK, HAIKU, CURSOR."""
     if "QWEN" in eligible:
         return "QWEN", (
             "default implementation: local QWEN first; runs up to 3 at once, "
             "wait if busy; FALLBACK only if it is down"
         )
-    if "DEEPSEEK" in eligible:
-        return "DEEPSEEK", "QWEN unavailable; preferred fallback implementation"
-    if "HAIKU" in eligible:
-        return "HAIKU", "QWEN and DEEPSEEK unavailable; fallback implementation"
-    if "CURSOR" in eligible:
-        return "CURSOR", "QWEN, DEEPSEEK and HAIKU unavailable; fallback implementation"
-    remaining = [key for key in eligible if key not in EXPLICIT_ONLY]
-    if remaining:
-        return remaining[0], "only remaining eligible route"
+    for key in DEFAULT_ORDER:
+        if key in eligible:
+            return key, f"QWEN unavailable; {key} is the first available fallback"
     return "CURSOR", "no eligible routes; safe default"
 
 
@@ -256,34 +216,10 @@ def select_route(
             facts,
             eligible=eligible,
         )
-    if facts.recorded_spec_uncertainty:
-        return _decision(
-            "DEEPSEEK",
-            "R-DEEPSEEK-SPEC",
-            "recorded unresolved specification or architecture uncertainty",
-            facts,
-            eligible=eligible,
-        )
-    if facts.is_retry and facts.previous_model_key in RETRY_NEXT:
-        for key in RETRY_NEXT[facts.previous_model_key]:
-            if key in eligible:
-                return _decision(
-                    key,
-                    "R-RETRY-ESCALATE",
-                    f"retry after failed {facts.previous_model_key} attempt moves to {key}",
-                    facts,
-                    eligible=eligible,
-                )
-        # No cheap escalation target is up: fall through to the default order.
 
     # The sensor is no longer consulted for the pick: QWEN always goes first.
     route, reason = deterministic_default(facts, eligible)
-    rule_id = {
-        "QWEN": "R-QWEN",
-        "DEEPSEEK": "R-DEEPSEEK-FALLBACK",
-        "HAIKU": "R-HAIKU",
-        "CURSOR": "R-CURSOR",
-    }.get(route, "R-ELIGIBLE-FALLBACK")
+    rule_id = {"DEEPSEEK": "R-DEEPSEEK-FALLBACK"}.get(route, f"R-{route}")
     return _decision(
         route,
         rule_id,
