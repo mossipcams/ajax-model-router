@@ -26,7 +26,21 @@ case "$(sed -n '1p' "$report")" in
 
     status="$(sed -n 's/^  STATUS: //p' "$report" | head -1)"
     methods="$(grep -Ec '^    - TYPE: (test|existing_test|build|typecheck|lint|static_analysis|integration|browser|manual|other)$' "$report" || true)"
-    results="$(grep -Ec '^      RESULT: (pass|fail|skipped|blocked)$' "$report" || true)"
+    results="$(grep -Ec '^      RESULT: (pass|fail|known_fail|skipped|blocked)$' "$report" || true)"
+
+    # A known_fail row needs its reason in its own DETAILS (inline or an indented block).
+    if ! awk '
+      function flush() { if (known && !reason) bad=1; known=reason=details=0 }
+      /^    - TYPE:/ || /^  [^ ]/ {flush()}
+      /^      [^ ]/ {details=0}
+      /^      RESULT: known_fail$/ {known=1}
+      /^      DETAILS:/ {details=1; sub(/^      DETAILS:/, ""); gsub(/["\047|> \t-]/, "")}
+      details && /[^ \t]/ {reason=1}
+      END {flush(); exit bad}
+    ' "$report"; then
+      echo "incomplete: known_fail requires DETAILS with the reason" >&2
+      failures=$((failures + 1))
+    fi
 
     if [[ "$status" == COMPLETE ]]; then
       if [[ "$methods" -eq 0 ]]; then
@@ -39,6 +53,11 @@ case "$(sed -n '1p' "$report")" in
       fi
       if grep -Eq '^      RESULT: fail$' "$report"; then
         echo "invalid: COMPLETE report contains failing verification" >&2
+        failures=$((failures + 1))
+      fi
+      if grep -Eq '^      RESULT: known_fail$' "$report" &&
+        ! grep -Eq '^      RESULT: pass$' "$report"; then
+        echo "invalid: COMPLETE with known_fail needs at least one pass" >&2
         failures=$((failures + 1))
       fi
     elif [[ "$status" == BLOCKED ]]; then

@@ -40,5 +40,5 @@ scripts/run-delegate --tool claude --model "$MODEL" \
 ```
 
 Authentication uses the existing Claude login; never force an API key.
-Timeout, missing tool, missing report, or invalid report returns an explicit
+Timeout, missing tool, empty reply, or invalid report returns an explicit
 failed `DELEGATE_REPORT`. Return to parent acceptance after a write.

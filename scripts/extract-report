@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# -eq 2 && -f "$1" ]] || {
-  echo "Usage: scripts/extract-report RAW_LOG REPORT.yaml" >&2
+# needs-review: the caller vouches that the delegate ended normally and either changed
+# files or ran read-only, so a missing envelope is ungraded work, not a failure.
+[[ ( $# -eq 2 || ( $# -eq 3 && "$3" == needs-review ) ) && -f "$1" ]] || {
+  echo "Usage: scripts/extract-report RAW_LOG REPORT.yaml [needs-review]" >&2
   exit 2
 }
 
@@ -32,6 +34,20 @@ EOF
 begins="$(grep -cFx 'ROUTER_REPORT_BEGIN' "$raw" || true)"
 ends="$(grep -cFx 'ROUTER_REPORT_END' "$raw" || true)"
 if [[ "$begins" != 1 || "$ends" != 1 ]]; then
+  if [[ "${3:-}" == needs-review ]]; then
+    cat > "$output" <<EOF
+DELEGATE_REPORT:
+  STATUS: NEEDS_REVIEW
+  CHANGED_FILES: []
+  VERIFICATION: []
+  CONCERNS:
+    - TYPE: MISSING_STRUCTURED_REPORT
+      DETAIL: delegate ended normally but wrote no complete report envelope
+      RECOMMENDED_ACTION: Review the delta and read the delegate's final text in $raw
+EOF
+    cat "$output"
+    exit 0
+  fi
   failed_report "MISSING_STRUCTURED_REPORT" "delegate output contained no complete report envelope"
 fi
 

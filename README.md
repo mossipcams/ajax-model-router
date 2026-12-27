@@ -98,16 +98,13 @@ Routes name registry keys; model IDs live only in the Model Registry table in
 | Scenario | Registry key |
 |---|---|
 | Any implementation, trivial or not (default) | `QWEN` |
-| QWEN unavailable (down, not busy) | `CURSOR` |
+| QWEN unavailable (down, not busy) | `DEEPSEEK` |
+| QWEN and DEEPSEEK both unavailable | `CURSOR` |
 | Explicit user/model override | the requested model |
 | Explicit Codex ask (only way Codex is used) | `CODEX` |
-| Recorded spec/architecture uncertainty | `DEEPSEEK` |
-| Retry after failed QWEN/DEEPSEEK/HAIKU attempt | `CURSOR` |
-| Retry after failed CURSOR attempt | `QWEN`; never Opus or Astra |
+| Retry, unclear spec, or high-risk task | same order: `QWEN`, then `DEEPSEEK` |
 | Explicit Haiku ask (only way Haiku is used) | `HAIKU` |
-| High-risk (auth/security/session/PTY/data-loss) | never `DEEPSEEK` |
 | Pure Q&A / architecture planning | `parent` (no write) |
-| Orchestrator is opencode | `DEEPSEEK` only; high-risk or >2 files → STOP |
 
 Routing events (`routing-events.jsonl`) record eligible routes, selected
 route, route probabilities/confidence, complexity, ambiguity, whether
@@ -119,7 +116,8 @@ chain-of-thought, no raw task contents.
 Every run writes a `stats tool_calls=N elapsed=Ns prompt_bytes=B outcome=...` line
 to `run/debug.log`. Swift (`local/` models) gets a soft budget of 80 tool calls
 (60-100+ per local delegation) in its prompt (`LOCAL_TOOL_CALL_BUDGET`) and a 2700s default timeout
-(`LOCAL_TIMEOUT_SECONDS`; other models keep 900s).
+(`LOCAL_TIMEOUT_SECONDS`; other models keep 900s). 2700s is also the minimum: a shorter
+requested timeout is raised to it for `local/` models.
 
 Measured on 77 logged runs (Oct 6-9 2026): 53 reported, 19 `TIMEOUT`, 5 provider
 failures. Prompt size did not predict timeouts (21-36% in every size bucket, 2-10 KB).
@@ -136,7 +134,7 @@ timeout.
 Recalibrate: collect `stats` lines (`grep -h ' stats ' /var/folders/*/*/T/tmp*/run/debug.log`),
 bucket by `tool_calls`, and set the budget at the largest bucket whose timeout rate
 stays under ~10%. Set the timeout to about 2x the p90 elapsed of reported runs.
-Route tasks past the budget to another model instead of raising it.
+Split tasks past the budget instead of raising it.
 
 ## Local Qwen health
 
@@ -145,7 +143,8 @@ live instead of trusting the 15-minute health cache:
 
 - **Before routing**, `analyze-task` sends llama-server a 1-token completion
   (8s timeout, `AJAX_ROUTER_LOCAL_PROBE_TIMEOUT`). Unreachable, loading (503),
-  or too slow means QWEN is skipped and the task goes to CURSOR.
+  or too slow means QWEN is skipped and the task goes to DEEPSEEK (CURSOR if that is
+  down too).
 - **During a run**, once the delegate has been quiet for 60s
   (`AJAX_ROUTER_LOCAL_LIVENESS_SECONDS`), the runner checks `/health` every 60s.
   Two failed checks end the run as `SERVER_DOWN`, mark the route down, and the

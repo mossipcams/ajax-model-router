@@ -49,5 +49,5 @@ scripts/run-delegate --tool codex --model "$MODEL" \
 
 Reasoning effort stays `xhigh` in the router contract. Authentication uses
 the existing Codex/ChatGPT login via the acpx codex adapter; never force an
-API key. Timeout, missing tool, missing report, or invalid report returns an
+API key. Timeout, missing tool, empty reply, or invalid report returns an
 explicit failed `DELEGATE_REPORT`. Return to parent acceptance after a write.

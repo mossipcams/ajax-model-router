@@ -74,11 +74,10 @@ require_text "$ROUTER" "Default implementation agent is \`pi\` / \`QWEN\`" "qwen
 require_text "$ROUTER" "Pure Q&A or architecture planning" "LOCAL/parent only for Q&A / architecture"
 forbid_text "$ROUTER" '`R-LOCAL-TINY`' "removed tiny-local write shortcut"
 
-uncertainty_line="$(grep -nF 'Recorded unresolved specification or architecture uncertainty' "$ROOT/$ROUTER" | head -1 | cut -d: -f1 || true)"
 qwen_line="$(grep -nF '| `R-QWEN` | No exception matched |' "$ROOT/$ROUTER" | head -1 | cut -d: -f1 || true)"
 haiku_line="$(grep -nF '| `R-HAIKU` |' "$ROOT/$ROUTER" | head -1 | cut -d: -f1 || true)"
-if [[ -z "$uncertainty_line" || -z "$qwen_line" || -z "$haiku_line" || "$uncertainty_line" -ge "$qwen_line" || "$qwen_line" -ge "$haiku_line" ]]; then
-  echo "wrong-order: DeepSeek-SPEC → QWEN-default → HAIKU must hold" >&2
+if [[ -z "$qwen_line" || -z "$haiku_line" || "$qwen_line" -ge "$haiku_line" ]]; then
+  echo "wrong-order: QWEN-default → HAIKU must hold" >&2
   failures=$((failures + 1))
 fi
 forbid_text "$ROUTER" '`R-SENSOR`' "sensor no longer picks routes"

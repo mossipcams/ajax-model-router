@@ -49,6 +49,6 @@ scripts/run-delegate --tool cursor --model "$MODEL" \
   --report "$AJAX_ROUTER_RUN_DIR/report.yaml"
 ```
 
-Timeout, malformed/unknown events, missing terminal events, missing report, or
+Timeout, malformed/unknown events, missing terminal events, empty reply, or
 invalid report returns an explicit failed `DELEGATE_REPORT`. Return the
 extracted report unchanged for parent acceptance.

@@ -39,9 +39,9 @@ class RoutingPolicyTests(unittest.TestCase):
         facts = RoutingFacts(user_request="add feature")
         self.assertEqual(eligible_routes(facts), ALL_ROUTES)
 
-    def test_high_risk_removes_deepseek(self):
+    def test_high_risk_keeps_every_route(self):
         facts = RoutingFacts(user_request="fix auth token rotation")
-        self.assertEqual(eligible_routes(facts), ("QWEN", "HAIKU", "CURSOR", "CODEX"))
+        self.assertEqual(eligible_routes(facts), ALL_ROUTES)
 
     def test_unavailable_routes_removed(self):
         facts = RoutingFacts(unavailable_routes=["DEEPSEEK", "CURSOR"])
@@ -65,29 +65,19 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertEqual(decision.model_key, "CODEX")
         self.assertEqual(decision.rule_id, "R-CODEX")
 
-    def test_recorded_spec_uncertainty(self):
+    def test_recorded_spec_uncertainty_still_goes_to_local(self):
         facts = RoutingFacts(user_request="design cache", recorded_spec_uncertainty=True)
         decision = select_route(facts)
-        self.assertEqual(decision.model_key, "DEEPSEEK")
-        self.assertEqual(decision.rule_id, "R-DEEPSEEK-SPEC")
+        self.assertEqual(decision.model_key, "QWEN")
+        self.assertEqual(decision.rule_id, "R-QWEN")
 
-    def test_retry_from_qwen_or_deepseek_goes_to_haiku(self):
-        for previous in ("QWEN", "DEEPSEEK"):
-            decision = select_route(RoutingFacts(is_retry=True, previous_model_key=previous))
-            self.assertEqual((decision.agent, decision.model_key), ("claude", "HAIKU"))
-            self.assertEqual(decision.rule_id, "R-RETRY-ESCALATE")
-
-    def test_retry_from_haiku_goes_to_cursor_and_back(self):
-        self.assertEqual(
-            select_route(RoutingFacts(is_retry=True, previous_model_key="HAIKU")).model_key, "CURSOR"
-        )
-        self.assertEqual(
-            select_route(RoutingFacts(is_retry=True, previous_model_key="CURSOR")).model_key, "HAIKU"
-        )
-
-    def test_retry_uses_cursor_when_haiku_down(self):
-        facts = RoutingFacts(is_retry=True, previous_model_key="QWEN", unavailable_routes=["HAIKU"])
-        self.assertEqual(select_route(facts).model_key, "CURSOR")
+    def test_retry_goes_to_local_then_deepseek(self):
+        for previous in ("QWEN", "DEEPSEEK", "HAIKU", "CURSOR"):
+            for down, expected in (([], "QWEN"), (["QWEN"], "DEEPSEEK")):
+                facts = RoutingFacts(
+                    is_retry=True, previous_model_key=previous, unavailable_routes=down
+                )
+                self.assertEqual(select_route(facts).model_key, expected, previous)
 
     def test_retry_never_reaches_premium_models(self):
         for previous in ("QWEN", "DEEPSEEK", "HAIKU", "CURSOR"):
@@ -132,10 +122,14 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertEqual(decision.model_key, "QWEN")
         self.assertEqual(decision.rule_id, "R-QWEN")
 
-    def test_qwen_unavailable_falls_to_haiku_then_cursor(self):
+    def test_qwen_unavailable_falls_to_deepseek_then_haiku_then_cursor(self):
         facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN"])
+        self.assertEqual(select_route(facts).model_key, "DEEPSEEK")
+        facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN", "DEEPSEEK"])
         self.assertEqual(select_route(facts).model_key, "HAIKU")
-        facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN", "HAIKU"])
+        facts = RoutingFacts(
+            user_request="fix typo", unavailable_routes=["QWEN", "DEEPSEEK", "HAIKU"]
+        )
         self.assertEqual(select_route(facts).model_key, "CURSOR")
 
     def test_deterministic_default_large_change(self):
@@ -144,15 +138,31 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertEqual(decision.model_key, "QWEN")
         self.assertEqual(decision.rule_id, "R-QWEN")
 
-    def test_haiku_is_default_when_qwen_unavailable(self):
-        facts = RoutingFacts(user_request="big refactor", unavailable_routes=["QWEN"])
+    def test_deepseek_is_default_when_qwen_unavailable_at_any_size(self):
+        facts = RoutingFacts(
+            user_request="big refactor", unavailable_routes=["QWEN"],
+            changed_file_count=9, diff_line_count=500,
+        )
+        decision = select_route(facts)
+        self.assertEqual(decision.model_key, "DEEPSEEK")
+        self.assertEqual(decision.rule_id, "R-DEEPSEEK-FALLBACK")
+
+    def test_high_risk_goes_to_local_then_deepseek(self):
+        for down, expected in (([], "QWEN"), (["QWEN"], "DEEPSEEK")):
+            decision = select_route(
+                RoutingFacts(user_request="rotate auth tokens", unavailable_routes=down)
+            )
+            self.assertEqual((decision.model_key, decision.risk), (expected, "high"))
+
+    def test_haiku_is_default_when_qwen_and_deepseek_unavailable(self):
+        facts = RoutingFacts(user_request="big refactor", unavailable_routes=["QWEN", "DEEPSEEK"])
         decision = select_route(facts)
         self.assertEqual(decision.model_key, "HAIKU")
         self.assertEqual(decision.rule_id, "R-HAIKU")
 
-    def test_cursor_is_default_when_qwen_and_haiku_unavailable(self):
+    def test_cursor_is_default_when_qwen_deepseek_and_haiku_unavailable(self):
         facts = RoutingFacts(
-            user_request="big refactor", unavailable_routes=["QWEN", "HAIKU"]
+            user_request="big refactor", unavailable_routes=["QWEN", "DEEPSEEK", "HAIKU"]
         )
         decision = select_route(facts)
         self.assertEqual(decision.model_key, "CURSOR")
@@ -169,8 +179,8 @@ class RoutingPolicyTests(unittest.TestCase):
     def test_has_hard_override_detection(self):
         self.assertTrue(has_hard_override(RoutingFacts(explicit_model="deepseek-v4.1-flash")))
         self.assertTrue(has_hard_override(RoutingFacts(user_asked_codex=True)))
-        self.assertTrue(has_hard_override(RoutingFacts(recorded_spec_uncertainty=True)))
-        self.assertTrue(
+        self.assertFalse(has_hard_override(RoutingFacts(recorded_spec_uncertainty=True)))
+        self.assertFalse(
             has_hard_override(RoutingFacts(is_retry=True, previous_model_key="DEEPSEEK"))
         )
         self.assertFalse(has_hard_override(RoutingFacts(user_request="normal task")))
@@ -190,8 +200,6 @@ class FallbackChainTests(unittest.TestCase):
         for route in ALL_ROUTES:
             chain = fallback_chain(route, ALL_ROUTES)
             self.assertNotIn(route, chain)
-            if route != "DEEPSEEK":
-                self.assertNotIn("DEEPSEEK", chain)
             self.assertNotIn("CODEX", chain)
 
     def test_cursor_routes_are_cheap_only(self):
@@ -205,10 +213,10 @@ class FallbackChainTests(unittest.TestCase):
 
         self.assertEqual(REGISTRY["HAIKU"], ("claude", "claude-haiku-5-5"))
 
-    def test_chain_prefers_stronger_routes_then_wraps(self):
-        self.assertEqual(fallback_chain("QWEN", ALL_ROUTES), ("HAIKU", "CURSOR"))
-        self.assertEqual(fallback_chain("CURSOR", ALL_ROUTES), ("QWEN", "HAIKU"))
-        self.assertEqual(fallback_chain("CODEX", ALL_ROUTES), ("QWEN", "HAIKU", "CURSOR"))
+    def test_chain_is_local_then_deepseek_for_every_route(self):
+        self.assertEqual(fallback_chain("QWEN", ALL_ROUTES), ("DEEPSEEK", "HAIKU", "CURSOR"))
+        self.assertEqual(fallback_chain("CURSOR", ALL_ROUTES), ("QWEN", "DEEPSEEK", "HAIKU"))
+        self.assertEqual(fallback_chain("CODEX", ALL_ROUTES), ("QWEN", "DEEPSEEK", "HAIKU", "CURSOR"))
 
     def test_chain_skips_unavailable_routes(self):
         self.assertEqual(

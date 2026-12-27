@@ -158,8 +158,12 @@ class AnalyzeTaskTests(unittest.TestCase):
         self.assertIn("FALLBACK only if it is down", reason)
 
     def test_cli_never_falls_back_to_haiku(self):
-        self.assertEqual(self._cli_execution()["FALLBACK_CHAIN"], ["cursor/composer-2.5"])
-        self.assertEqual(self._cli_execution({"QWEN"})["AGENT"], "cursor")
+        deepseek = "opencode-go/deepseek-v4.1-flash"
+        self.assertEqual(
+            self._cli_execution()["FALLBACK_CHAIN"], [f"pi/{deepseek}", "cursor/composer-2.5"]
+        )
+        self.assertEqual(self._cli_execution({"QWEN"})["MODEL"], deepseek)
+        self.assertEqual(self._cli_execution({"QWEN", "DEEPSEEK"})["AGENT"], "cursor")
         explicit = self._cli_execution(explicit_model="claude-haiku-5-5")
         self.assertEqual(explicit["AGENT"], "claude")
 

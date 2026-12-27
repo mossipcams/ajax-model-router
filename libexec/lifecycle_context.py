@@ -44,6 +44,12 @@ LOCAL_TIMEOUT_SECONDS = 2700  # 45 min
 def default_timeout_seconds(model):
     return LOCAL_TIMEOUT_SECONDS if model.startswith("local/") else DEFAULT_TIMEOUT_SECONDS
 
+
+def floor_timeout_seconds(model, seconds):
+    """Local runs never get less than the local default; other models keep the request."""
+    return max(seconds, float(LOCAL_TIMEOUT_SECONDS)) if model.startswith("local/") else seconds
+
+
 EVIDENCE_NAME = "evidence.json"
 CONTEXT_STATE_NAME = "context.json"
 
@@ -62,6 +68,14 @@ def _require_str_list(value, field):
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ContextError(f"{field} must be a list of strings")
     return list(value)
+
+
+def validate_allowed_branch(value):
+    """The one branch a delegate may end on. ajax/* is refused: it can re-key an Ajax task."""
+    name = _require_str(value, "allowed_branch")
+    if not name.strip() or name in ("main", "master") or name.startswith("ajax/"):
+        raise ContextError(f"allowed_branch must not be empty, main, master, or ajax/*: {name!r}")
+    return name
 
 
 def normalize_path(path, *, base=None):
@@ -195,6 +209,8 @@ def validate_context(data):
             )
     if data.get("instructions") is not None:
         ctx["instructions"] = _require_str(data["instructions"], "instructions")
+    if data.get("allowed_branch") is not None:
+        ctx["allowed_branch"] = validate_allowed_branch(data["allowed_branch"])
     for key in ("verify", "revision_findings", "fallback_chain"):
         if key in data and data[key] is not None:
             ctx[key] = _require_str_list(data[key], key)

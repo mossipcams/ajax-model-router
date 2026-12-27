@@ -145,37 +145,31 @@ planning with no implementation write).
 | `R-PARENT` | Pure Q&A or architecture planning (no implementation write) | `parent` | none | Local only |
 | `R-EXPLICIT-MODEL` | Explicit user/model override | requested | requested | Always wins over the sensor |
 | `R-CODEX` | User explicitly asked Codex to implement | `codex` | `CODEX` | Always wins over the sensor |
-| `R-DEEPSEEK-SPEC` | Recorded unresolved specification or architecture uncertainty | `pi` | `DEEPSEEK` | Always wins over the sensor |
-| `R-RETRY-ESCALATE` | Retry after a failed attempt | `cursor`/`pi` | `CURSOR`/`QWEN` | QWEN, DEEPSEEK or HAIKU → CURSOR; CURSOR → QWEN. Never a premium model |
 | `R-QWEN` | No exception matched | `pi` | `QWEN` | Default implementation: always first (local, cheap) |
+| `R-DEEPSEEK-FALLBACK` | QWEN unavailable (down, not busy) | `pi` | `DEEPSEEK` | First fallback for local: any size, any risk |
 | `R-HAIKU` | Switched off: `analyze-task` never picks it | `claude` | `HAIKU` | Explicit user ask only; never fallback or retry |
-| `R-CURSOR` | QWEN unavailable (down, not busy) | `cursor` | `CURSOR` | Last-resort implementation |
+| `R-CURSOR` | QWEN and DEEPSEEK both unavailable | `cursor` | `CURSOR` | Last-resort implementation |
 | `R-STOP` | Selected tool unavailable and every fallback exhausted; or task exceeds one bounded behavior | — | — | `FALLBACK: STOP` |
 
-Default implementation agent is `pi` / `QWEN`, with `cursor` / `CURSOR` as its
-availability fallback. QWEN goes first for every
-implementation task, trivial or not; divert only when an exception row above
-it matches. The semantic sensor is disabled and never picks the route.
-
-Under the opencode orchestrator the only route is `R-DEEPSEEK` (`pi` / `DEEPSEEK`):
-skip the sensor and every other row, including explicit-model, retry-escalation,
-and fallback rows. DEEPSEEK limits still hold: a high-risk task, or one over 2
-files / ~60 changed lines, ends in `FALLBACK: STOP` with the reason — never
-widen to another model.
+Default implementation agent is `pi` / `QWEN`. When it is unavailable, use `pi` /
+`DEEPSEEK`; `cursor` / `CURSOR` runs only when both are down. This order holds for
+every implementation task under every orchestrator: trivial, large, high-risk,
+unclear spec, or a retry after a failed attempt. Only an explicit user/model ask
+diverts from it. The semantic sensor is disabled and never picks the route.
 
 `QWEN` size gate: one `QWEN` dispatch has at most 4 files in `SCOPE` and about
 80 tool calls of work. Measured on 125 local runs: 1–4 files timed out 10–14% and
 finished within ~530s at p90; 5+ files timed out ~30%. Split anything larger into
 sequential slices of at most 4 files, each of which builds and verifies on its own,
 and dispatch each slice as its own `EXECUTION` with only that slice's context. If it
-cannot be sliced (a type change that only compiles across many files), route it to
-`CURSOR`; do not send it to `QWEN`.
+cannot be sliced (a type change that only compiles across many files), send it to
+`QWEN` whole.
 
 If the selected tool is unavailable, reroute once via `FALLBACK` to the next
 matching agent; never retry the same unavailable tool. `STOP` only when no
 agent remains. `FALLBACK` is never the selected route itself: `analyze-task`
 emits it plus `FALLBACK_CHAIN` (every other eligible route as `agent/model`,
-stronger routes first; DeepSeek only when DeepSeek was selected). Pass the chain
+in the order QWEN, DEEPSEEK, CURSOR). Pass the chain
 as context `fallback_chain` and `run-transaction` walks it automatically when a
 delegate is unavailable (quota, plan, auth, rate limit, missing CLI;
 `TOOL_UNAVAILABLE` / `MISSING_TOOL`) and left the tree untouched. Each skipped
@@ -198,7 +192,7 @@ Assign `RISK` from observable task facts — not from ceremony:
 | `medium` | Multi-file behavior change inside one subsystem; unclear but bounded |
 | `high` | Auth, security, session, PTY, supervisor, destructive ops, data-loss, or architecture-wide impact |
 
-Escalate to `high` (and prefer `FALLBACK` / parent review) for destructive,
+Escalate to `high` (and prefer parent review; the route does not change) for destructive,
 security-sensitive, authentication, session, PTY, supervisor, and data-loss
 work. Do not apply high-risk ceremony to routine changes.
 
@@ -234,6 +228,7 @@ Investigate the repository as needed.
 Choose the implementation approach.
 Run appropriate verification.
 Stop if completing the task requires expanding beyond the allowed scope.
+Report a check as `known_fail` only if it failed for a reason unrelated to your change (it already failed before it, or a tool is missing) or was meant to fail (a regression test run before the fix), and give that reason in its DETAILS. COMPLETE then also needs a `pass`; any `fail` makes COMPLETE invalid.
 
 End with only this report:
 ROUTER_REPORT_BEGIN
@@ -243,14 +238,15 @@ DELEGATE_REPORT:
   VERIFICATION:
     - TYPE: test | build | lint | typecheck | integration | manual | other
       COMMAND: <command or NONE>
-      RESULT: pass | fail | skipped | blocked
+      RESULT: pass | fail | known_fail | skipped | blocked
       DETAILS: <short>
   CONCERNS: []
 ROUTER_REPORT_END
 ```
 
-A success claim without verification entries is failure. Failed verification
-items make `COMPLETE` invalid.
+A success claim without verification entries is failure. `fail` items make
+`COMPLETE` invalid. `known_fail` items do not, but each needs a reason in
+`DETAILS`, and the report then needs a `pass` item too.
 
 ## Execute controls
 
@@ -324,7 +320,7 @@ Kept because removing them causes concrete failures:
 SNAP="$(mktemp -d)"
 # context.json: task_id, agent, model, risk, allowed_files, acceptance,
 # verify, fallback, fallback_chain, working_directory, snapshot_directory,
-# user_request, instructions, revision_findings
+# user_request, instructions, revision_findings, allowed_branch (optional)
 scripts/run-transaction --context context.json --until-stage after_execute
 # parent review (risk-proportional) over delta.json / delta.patch
 # on DISCARD:
@@ -341,6 +337,13 @@ scripts/run-transaction --context context.json \
 for `REVISE` rounds), and `verify`. Nothing else reaches the delegate; a
 top-level `prompt`, `prompt_path`, or `prompt_file` is rejected. Check
 `run/prompt.txt` before `execute` when constraints matter.
+
+`allowed_branch` names the one branch the delegate may switch to, for repositories
+whose PR command requires its own branch name. Set it only when the user asked for
+that PR, and tell the delegate to use that branch in `instructions`. It may not be
+empty, `main`, `master`, or `ajax/*`. Any other switch, rewritten history, merge
+commit, force-push, or shared-stash change still fails as `GIT_GUARD`; without the
+field, every switch does.
 
 Manual snapshot equivalents remain valid for recovery:
 
@@ -378,9 +381,11 @@ Parent-local. No delegate review lane.
 - Reject unresolved ambiguity or unsafe behavior.
 
 Accept when scope held, acceptance is demonstrated, and verification is
-meaningful. Use `REVISE` once for incomplete work inside scope. A failed
-`DEEPSEEK` round revises on `CURSOR` with findings; never pay for a second
-`DEEPSEEK` attempt. Every revision — same tool or cross-tool — sends a full
+meaningful. A `known_fail` item is a claim, not proof: before accepting, check each
+one yourself (it also fails without the change, the tool really is missing, or the
+test was meant to fail and passes now). Use `REVISE` once for incomplete work inside
+scope; it runs on `QWEN`, or `DEEPSEEK` if `QWEN` is unavailable, with the findings.
+Every revision — same tool or cross-tool — sends a full
 Dispatch prompt assembled by the parent (outcome, scope, acceptance,
 findings, and constraints). Use `DISCARD` for a rejected delta. After two failed
 rounds, `STOP`.
@@ -390,9 +395,10 @@ Read the runner's failure `TYPE` before choosing the next step:
 | `TYPE` | Meaning | Action |
 |---|---|---|
 | `PROVIDER_ERROR` | Model server failed after the harness's own retries | Runner already retried once; if it persists the route is marked down |
-| `TIMEOUT` | Delegate was working but the task was too big (`tool_calls`, `idle` in detail) | Never re-run on the same route or raise the timeout; escalate or split. Pass partial edits as revision findings |
+| `TIMEOUT` | Delegate was working but the task was too big (`tool_calls`, `idle` in detail) | Never re-run it unchanged or raise the timeout; split it. Pass partial edits as revision findings |
 | `BLOCKED` (call budget) | Local model hit its tool-call budget | Same as `TIMEOUT`, but the report says what remains |
-| `MISSING_STRUCTURED_REPORT` | Model ended its turn without a report | One `REVISE` at most |
+| `MISSING_STRUCTURED_REPORT`, `STATUS: NEEDS_REVIEW` | Model ended normally without a report, but changed files or ran read-only | Not a failure: no retry, fallback, or route-health mark. Read its final text (`run/raw.log.message`), review the delta, and run `VERIFY` yourself, then accept, `REVISE`, or `DISCARD` |
+| `MISSING_STRUCTURED_REPORT`, `STATUS: FAILED` | No final text, or a write run that left the tree untouched | One `REVISE` at most |
 | `SERVER_DOWN` | Local model server died mid-run (GPU taken for training) | Runner already resumed the partial edits on the next fallback route; review that route's delta as usual |
 
 DISCARD is a verdict, not permission to reset the worktree. Run
@@ -438,7 +444,7 @@ not generate task features. Ajax deterministic policy retains final authority.
 
 - **Facts first** — explicit model override, changed files, diff size, retry
   state, and other objective inputs are collected before any sensor call. Hard
-  constraints remove ineligible routes (availability, high-risk lanes) before
+  constraints remove unavailable routes before
   inference; the sensor sees only compact decision-relevant task information,
   never source files or large repository context.
 - **Validated decision** — the sensor returns a registry route key
@@ -446,9 +452,7 @@ not generate task features. Ajax deterministic policy retains final authority.
   ambiguity scores (1–5). `RouteDecision` and `ContextRequirements` use typed
   validation; invalid sensor output is rejected.
 - **Deterministic policy** — registry keys select the executor; hard rules
-  (explicit override, auth/security/session/PTY/data-loss risk, model/harness
-  availability, retry escalation, SKILL route-table
-  exceptions) cannot be overridden by sensor output. The sensor's route is used
+  (explicit override, model/harness availability, SKILL route table) cannot be overridden by sensor output. The sensor's route is used
   only when it names an eligible route at or above the confidence threshold;
   otherwise the existing deterministic default applies.
 - **Graceful degradation** — disabled, missing venv/model, timeout, invalid
