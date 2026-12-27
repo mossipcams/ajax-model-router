@@ -1,7 +1,7 @@
 """Deterministic routing policy — the sensor is advisory; it never picks the final model.
 
 Pipeline: facts → hard constraints (eligibility) → hard overrides → QWEN first,
-then HAIKU, then CURSOR. QWEN is local and cheap, so nothing diverts away from
+then DEEPSEEK, HAIKU, CURSOR. QWEN is local and cheap, so nothing diverts away from
 it except an explicit user ask, recorded spec uncertainty, or retry escalation.
 """
 
@@ -67,18 +67,20 @@ def fallback_chain(primary: str, eligible: tuple[str, ...]) -> tuple[str, ...]:
     """Routes to try, in order, when `primary` is unavailable (quota, auth, missing tool).
 
     Stronger routes after the primary first, then cheaper ones; never the primary
-    itself, never DEEPSEEK unless the primary was DEEPSEEK (its lane is bounded),
-    and never an explicit-only route (CODEX) unless it was the primary.
+    itself, and never an explicit-only route (CODEX) unless it was the primary.
+    DEEPSEEK comes first after QWEN and is never a fallback for any other route.
     """
     if primary not in ROUTE_ORDER:
         return ()
     start = ROUTE_ORDER.index(primary)
     ordered = ROUTE_ORDER[start + 1 :] + ROUTE_ORDER[:start]
+    if primary == "QWEN":
+        ordered = ("DEEPSEEK", *(key for key in ordered if key != "DEEPSEEK"))
     return tuple(
         key
         for key in ordered
         if key in eligible
-        and (key != "DEEPSEEK" or primary == "DEEPSEEK")
+        and (key != "DEEPSEEK" or primary == "QWEN")
         and key not in EXPLICIT_ONLY
     )
 
@@ -160,16 +162,18 @@ def eligible_routes(facts: RoutingFacts) -> tuple[str, ...]:
 def deterministic_default(
     facts: RoutingFacts, eligible: tuple[str, ...]
 ) -> tuple[str, str]:
-    """QWEN first (local, cheap), then HAIKU, then CURSOR, then anything eligible."""
+    """QWEN first (local, cheap), then DEEPSEEK, HAIKU, CURSOR, then anything eligible."""
     if "QWEN" in eligible:
         return "QWEN", (
             "default implementation: local QWEN first; runs up to 3 at once, "
             "wait if busy; FALLBACK only if it is down"
         )
+    if "DEEPSEEK" in eligible:
+        return "DEEPSEEK", "QWEN unavailable; preferred fallback implementation"
     if "HAIKU" in eligible:
-        return "HAIKU", "QWEN unavailable; fallback implementation"
+        return "HAIKU", "QWEN and DEEPSEEK unavailable; fallback implementation"
     if "CURSOR" in eligible:
-        return "CURSOR", "QWEN and HAIKU unavailable; fallback implementation"
+        return "CURSOR", "QWEN, DEEPSEEK and HAIKU unavailable; fallback implementation"
     remaining = [key for key in eligible if key not in EXPLICIT_ONLY]
     if remaining:
         return remaining[0], "only remaining eligible route"
@@ -276,6 +280,7 @@ def select_route(
     route, reason = deterministic_default(facts, eligible)
     rule_id = {
         "QWEN": "R-QWEN",
+        "DEEPSEEK": "R-DEEPSEEK-FALLBACK",
         "HAIKU": "R-HAIKU",
         "CURSOR": "R-CURSOR",
     }.get(route, "R-ELIGIBLE-FALLBACK")

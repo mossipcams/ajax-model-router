@@ -148,12 +148,13 @@ planning with no implementation write).
 | `R-DEEPSEEK-SPEC` | Recorded unresolved specification or architecture uncertainty | `pi` | `DEEPSEEK` | Always wins over the sensor |
 | `R-RETRY-ESCALATE` | Retry after a failed attempt | `cursor`/`pi` | `CURSOR`/`QWEN` | QWEN, DEEPSEEK or HAIKU → CURSOR; CURSOR → QWEN. Never a premium model |
 | `R-QWEN` | No exception matched | `pi` | `QWEN` | Default implementation: always first (local, cheap) |
+| `R-DEEPSEEK-FALLBACK` | QWEN unavailable (down, not busy) and not high-risk | `pi` | `DEEPSEEK` | First fallback for local, at any task size |
 | `R-HAIKU` | Switched off: `analyze-task` never picks it | `claude` | `HAIKU` | Explicit user ask only; never fallback or retry |
-| `R-CURSOR` | QWEN unavailable (down, not busy) | `cursor` | `CURSOR` | Last-resort implementation |
+| `R-CURSOR` | QWEN unavailable, and DEEPSEEK unavailable or the task high-risk | `cursor` | `CURSOR` | Last-resort implementation |
 | `R-STOP` | Selected tool unavailable and every fallback exhausted; or task exceeds one bounded behavior | — | — | `FALLBACK: STOP` |
 
-Default implementation agent is `pi` / `QWEN`, with `cursor` / `CURSOR` as its
-availability fallback. QWEN goes first for every
+Default implementation agent is `pi` / `QWEN`. Its availability fallback is `pi` /
+`DEEPSEEK`, then `cursor` / `CURSOR`; high-risk tasks skip `DEEPSEEK`. QWEN goes first for every
 implementation task, trivial or not; divert only when an exception row above
 it matches. The semantic sensor is disabled and never picks the route.
 
@@ -175,7 +176,8 @@ If the selected tool is unavailable, reroute once via `FALLBACK` to the next
 matching agent; never retry the same unavailable tool. `STOP` only when no
 agent remains. `FALLBACK` is never the selected route itself: `analyze-task`
 emits it plus `FALLBACK_CHAIN` (every other eligible route as `agent/model`,
-stronger routes first; DeepSeek only when DeepSeek was selected). Pass the chain
+stronger routes first, except that DeepSeek comes first after QWEN and never
+after any other route). Pass the chain
 as context `fallback_chain` and `run-transaction` walks it automatically when a
 delegate is unavailable (quota, plan, auth, rate limit, missing CLI;
 `TOOL_UNAVAILABLE` / `MISSING_TOOL`) and left the tree untouched. Each skipped

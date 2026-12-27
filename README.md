@@ -98,7 +98,8 @@ Routes name registry keys; model IDs live only in the Model Registry table in
 | Scenario | Registry key |
 |---|---|
 | Any implementation, trivial or not (default) | `QWEN` |
-| QWEN unavailable (down, not busy) | `CURSOR` |
+| QWEN unavailable (down, not busy) | `DEEPSEEK` |
+| QWEN unavailable, and DEEPSEEK unavailable or task high-risk | `CURSOR` |
 | Explicit user/model override | the requested model |
 | Explicit Codex ask (only way Codex is used) | `CODEX` |
 | Recorded spec/architecture uncertainty | `DEEPSEEK` |
@@ -146,7 +147,8 @@ live instead of trusting the 15-minute health cache:
 
 - **Before routing**, `analyze-task` sends llama-server a 1-token completion
   (8s timeout, `AJAX_ROUTER_LOCAL_PROBE_TIMEOUT`). Unreachable, loading (503),
-  or too slow means QWEN is skipped and the task goes to CURSOR.
+  or too slow means QWEN is skipped and the task goes to DEEPSEEK (CURSOR if high-risk
+  or DEEPSEEK is down too).
 - **During a run**, once the delegate has been quiet for 60s
   (`AJAX_ROUTER_LOCAL_LIVENESS_SECONDS`), the runner checks `/health` every 60s.
   Two failed checks end the run as `SERVER_DOWN`, mark the route down, and the

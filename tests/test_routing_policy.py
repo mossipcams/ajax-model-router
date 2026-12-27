@@ -132,10 +132,14 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertEqual(decision.model_key, "QWEN")
         self.assertEqual(decision.rule_id, "R-QWEN")
 
-    def test_qwen_unavailable_falls_to_haiku_then_cursor(self):
+    def test_qwen_unavailable_falls_to_deepseek_then_haiku_then_cursor(self):
         facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN"])
+        self.assertEqual(select_route(facts).model_key, "DEEPSEEK")
+        facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN", "DEEPSEEK"])
         self.assertEqual(select_route(facts).model_key, "HAIKU")
-        facts = RoutingFacts(user_request="fix typo", unavailable_routes=["QWEN", "HAIKU"])
+        facts = RoutingFacts(
+            user_request="fix typo", unavailable_routes=["QWEN", "DEEPSEEK", "HAIKU"]
+        )
         self.assertEqual(select_route(facts).model_key, "CURSOR")
 
     def test_deterministic_default_large_change(self):
@@ -144,15 +148,32 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertEqual(decision.model_key, "QWEN")
         self.assertEqual(decision.rule_id, "R-QWEN")
 
-    def test_haiku_is_default_when_qwen_unavailable(self):
-        facts = RoutingFacts(user_request="big refactor", unavailable_routes=["QWEN"])
+    def test_deepseek_is_default_when_qwen_unavailable_at_any_size(self):
+        facts = RoutingFacts(
+            user_request="big refactor", unavailable_routes=["QWEN"],
+            changed_file_count=9, diff_line_count=500,
+        )
+        decision = select_route(facts)
+        self.assertEqual(decision.model_key, "DEEPSEEK")
+        self.assertEqual(decision.rule_id, "R-DEEPSEEK-FALLBACK")
+
+    def test_high_risk_never_falls_back_to_deepseek(self):
+        for down in ([], ["QWEN"]):
+            decision = select_route(
+                RoutingFacts(user_request="rotate auth tokens", unavailable_routes=down)
+            )
+            self.assertNotEqual(decision.model_key, "DEEPSEEK")
+            self.assertNotIn("DEEPSEEK", decision.fallback_chain)
+
+    def test_haiku_is_default_when_qwen_and_deepseek_unavailable(self):
+        facts = RoutingFacts(user_request="big refactor", unavailable_routes=["QWEN", "DEEPSEEK"])
         decision = select_route(facts)
         self.assertEqual(decision.model_key, "HAIKU")
         self.assertEqual(decision.rule_id, "R-HAIKU")
 
-    def test_cursor_is_default_when_qwen_and_haiku_unavailable(self):
+    def test_cursor_is_default_when_qwen_deepseek_and_haiku_unavailable(self):
         facts = RoutingFacts(
-            user_request="big refactor", unavailable_routes=["QWEN", "HAIKU"]
+            user_request="big refactor", unavailable_routes=["QWEN", "DEEPSEEK", "HAIKU"]
         )
         decision = select_route(facts)
         self.assertEqual(decision.model_key, "CURSOR")
@@ -190,7 +211,7 @@ class FallbackChainTests(unittest.TestCase):
         for route in ALL_ROUTES:
             chain = fallback_chain(route, ALL_ROUTES)
             self.assertNotIn(route, chain)
-            if route != "DEEPSEEK":
+            if route != "QWEN":
                 self.assertNotIn("DEEPSEEK", chain)
             self.assertNotIn("CODEX", chain)
 
@@ -206,7 +227,7 @@ class FallbackChainTests(unittest.TestCase):
         self.assertEqual(REGISTRY["HAIKU"], ("claude", "claude-haiku-5-5"))
 
     def test_chain_prefers_stronger_routes_then_wraps(self):
-        self.assertEqual(fallback_chain("QWEN", ALL_ROUTES), ("HAIKU", "CURSOR"))
+        self.assertEqual(fallback_chain("QWEN", ALL_ROUTES), ("DEEPSEEK", "HAIKU", "CURSOR"))
         self.assertEqual(fallback_chain("CURSOR", ALL_ROUTES), ("QWEN", "HAIKU"))
         self.assertEqual(fallback_chain("CODEX", ALL_ROUTES), ("QWEN", "HAIKU", "CURSOR"))
 
