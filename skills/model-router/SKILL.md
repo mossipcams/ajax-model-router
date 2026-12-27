@@ -234,6 +234,7 @@ Investigate the repository as needed.
 Choose the implementation approach.
 Run appropriate verification.
 Stop if completing the task requires expanding beyond the allowed scope.
+Report a check as `known_fail` only if it failed for a reason unrelated to your change (it already failed before it, or a tool is missing) or was meant to fail (a regression test run before the fix), and give that reason in its DETAILS. COMPLETE then also needs a `pass`; any `fail` makes COMPLETE invalid.
 
 End with only this report:
 ROUTER_REPORT_BEGIN
@@ -243,14 +244,15 @@ DELEGATE_REPORT:
   VERIFICATION:
     - TYPE: test | build | lint | typecheck | integration | manual | other
       COMMAND: <command or NONE>
-      RESULT: pass | fail | skipped | blocked
+      RESULT: pass | fail | known_fail | skipped | blocked
       DETAILS: <short>
   CONCERNS: []
 ROUTER_REPORT_END
 ```
 
-A success claim without verification entries is failure. Failed verification
-items make `COMPLETE` invalid.
+A success claim without verification entries is failure. `fail` items make
+`COMPLETE` invalid. `known_fail` items do not, but each needs a reason in
+`DETAILS`, and the report then needs a `pass` item too.
 
 ## Execute controls
 
@@ -324,7 +326,7 @@ Kept because removing them causes concrete failures:
 SNAP="$(mktemp -d)"
 # context.json: task_id, agent, model, risk, allowed_files, acceptance,
 # verify, fallback, fallback_chain, working_directory, snapshot_directory,
-# user_request, instructions, revision_findings
+# user_request, instructions, revision_findings, allowed_branch (optional)
 scripts/run-transaction --context context.json --until-stage after_execute
 # parent review (risk-proportional) over delta.json / delta.patch
 # on DISCARD:
@@ -341,6 +343,13 @@ scripts/run-transaction --context context.json \
 for `REVISE` rounds), and `verify`. Nothing else reaches the delegate; a
 top-level `prompt`, `prompt_path`, or `prompt_file` is rejected. Check
 `run/prompt.txt` before `execute` when constraints matter.
+
+`allowed_branch` names the one branch the delegate may switch to, for repositories
+whose PR command requires its own branch name. Set it only when the user asked for
+that PR, and tell the delegate to use that branch in `instructions`. It may not be
+empty, `main`, `master`, or `ajax/*`. Any other switch, rewritten history, merge
+commit, force-push, or shared-stash change still fails as `GIT_GUARD`; without the
+field, every switch does.
 
 Manual snapshot equivalents remain valid for recovery:
 
@@ -378,7 +387,9 @@ Parent-local. No delegate review lane.
 - Reject unresolved ambiguity or unsafe behavior.
 
 Accept when scope held, acceptance is demonstrated, and verification is
-meaningful. Use `REVISE` once for incomplete work inside scope. A failed
+meaningful. A `known_fail` item is a claim, not proof: before accepting, check each
+one yourself (it also fails without the change, the tool really is missing, or the
+test was meant to fail and passes now). Use `REVISE` once for incomplete work inside scope. A failed
 `DEEPSEEK` round revises on `CURSOR` with findings; never pay for a second
 `DEEPSEEK` attempt. Every revision — same tool or cross-tool — sends a full
 Dispatch prompt assembled by the parent (outcome, scope, acceptance,
@@ -392,7 +403,8 @@ Read the runner's failure `TYPE` before choosing the next step:
 | `PROVIDER_ERROR` | Model server failed after the harness's own retries | Runner already retried once; if it persists the route is marked down |
 | `TIMEOUT` | Delegate was working but the task was too big (`tool_calls`, `idle` in detail) | Never re-run on the same route or raise the timeout; escalate or split. Pass partial edits as revision findings |
 | `BLOCKED` (call budget) | Local model hit its tool-call budget | Same as `TIMEOUT`, but the report says what remains |
-| `MISSING_STRUCTURED_REPORT` | Model ended its turn without a report | One `REVISE` at most |
+| `MISSING_STRUCTURED_REPORT`, `STATUS: NEEDS_REVIEW` | Model ended normally without a report, but changed files or ran read-only | Not a failure: no retry, fallback, or route-health mark. Read its final text (`run/raw.log.message`), review the delta, and run `VERIFY` yourself, then accept, `REVISE`, or `DISCARD` |
+| `MISSING_STRUCTURED_REPORT`, `STATUS: FAILED` | No final text, or a write run that left the tree untouched | One `REVISE` at most |
 | `SERVER_DOWN` | Local model server died mid-run (GPU taken for training) | Runner already resumed the partial edits on the next fallback route; review that route's delta as usual |
 
 DISCARD is a verdict, not permission to reset the worktree. Run

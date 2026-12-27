@@ -30,6 +30,7 @@ PROMPT_TAIL = """Investigate the repository as needed.
 Choose the implementation approach.
 Run appropriate verification.
 Stop if completing the task requires expanding beyond the allowed scope.
+Report a check as `known_fail` only if it failed for a reason unrelated to your change (it already failed before it, or a tool is missing) or was meant to fail (a regression test run before the fix), and give that reason in its DETAILS. COMPLETE then also needs a `pass`; any `fail` makes COMPLETE invalid.
 
 End with only this report:
 ROUTER_REPORT_BEGIN
@@ -39,7 +40,7 @@ DELEGATE_REPORT:
   VERIFICATION:
     - TYPE: test | build | lint | typecheck | integration | manual | other
       COMMAND: <command or NONE>
-      RESULT: pass | fail | skipped | blocked
+      RESULT: pass | fail | known_fail | skipped | blocked
       DETAILS: <short>
   CONCERNS: []
 ROUTER_REPORT_END
@@ -413,6 +414,8 @@ def _execute_once(ctx):
     ]
     for path in ctx["allowed_files"]:
         command.extend(["--scope", path])
+    if ctx.get("allowed_branch"):
+        command.extend(["--allowed-branch", ctx["allowed_branch"]])
     if tool == "codex":
         command.extend(["--sandbox", ctx.get("sandbox") or "workspace-write"])
         if ctx.get("reasoning_effort"):
@@ -502,7 +505,7 @@ def _parse_report_compact(report_text):
         report_text,
         re.M,
     )
-    results = re.findall(r"^\s*RESULT:\s*(pass|fail|skipped|blocked)\s*$", report_text, re.M)
+    results = re.findall(r"^\s*RESULT:\s*(pass|fail|known_fail|skipped|blocked)\s*$", report_text, re.M)
     for index, kind in enumerate(types):
         entry = {"type": kind, "result": results[index] if index < len(results) else "unknown"}
         out["verification"].append(entry)

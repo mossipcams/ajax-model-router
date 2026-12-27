@@ -1084,7 +1084,7 @@ class UnavailableSignatureTests(unittest.TestCase):
 class SwiftReliabilityTests(unittest.TestCase):
     """Runner classification for the local pi/Swift route. Calls libexec directly."""
 
-    def run_runner(self, body, *, timeout="30"):
+    def run_runner(self, body, *, timeout="30", model="local/swift"):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
         env, _ = install_fake_acpx(tmp, fake_acpx_script(body=body, emit_report=False))
@@ -1094,7 +1094,7 @@ class SwiftReliabilityTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable, ROOT / "libexec" / "run_delegate.py", "--tool", "pi",
-                "--model", "local/swift", "--prompt", prompt, "--raw-log", tmp / "raw.log",
+                "--model", model, "--prompt", prompt, "--raw-log", tmp / "raw.log",
                 "--report", report, "--timeout-seconds", timeout, "--term-grace-seconds", "0.2",
             ],
             text=True, capture_output=True, env=env,
@@ -1119,7 +1119,7 @@ class SwiftReliabilityTests(unittest.TestCase):
 
     def test_timeout_reports_progress_and_stats_line(self):
         body = self.chunk("tool_call", "x") * 3 + "import time\ntime.sleep(60)\n"
-        result, report, debug = self.run_runner(body, timeout="1")
+        result, report, debug = self.run_runner(body, timeout="1", model="test-model")
         self.assertEqual(result.returncode, 124)
         self.assertIn("tool_calls=3", report)
         self.assertRegex(debug, r"stats tool_calls=3 elapsed=\d+s prompt_bytes=4 outcome=TIMEOUT")

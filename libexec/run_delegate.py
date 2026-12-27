@@ -27,7 +27,12 @@ from acpx_events import (
     parse_jsonl_line,
 )
 import route_health
-from lifecycle_context import default_timeout_seconds
+import router_state
+from lifecycle_context import (
+    default_timeout_seconds,
+    floor_timeout_seconds,
+    validate_allowed_branch,
+)
 from subagent_status import TERMINAL_STATES, SubagentStatusTracker, emit_ndjson
 
 
@@ -99,18 +104,59 @@ def terminate_group(process, grace):
             pass
 
 
-def extract_report(raw_or_message, report):
-    extracted = subprocess.run(
-        [ROOT / "scripts" / "extract-report", raw_or_message, report],
-        text=True,
-        capture_output=True,
-    )
+def message_path(raw_log):
+    """Where the delegate's final text is kept for the parent."""
+    return raw_log.with_suffix(raw_log.suffix + ".message")
+
+
+def worktree_files(args):
+    """Non-ignored file hashes minus the runner's own logs; None if unreadable (no git)."""
+    own = {
+        path.resolve()
+        for path in (
+            args.raw_log,
+            message_path(args.raw_log),
+            debug_log_path(args.raw_log),
+            args.raw_log.parent / "ajax_run.json",
+            args.report,
+        )
+    }
+    with tempfile.TemporaryDirectory(prefix="ajax-tree-") as tmp:
+        try:
+            router_state.capture(Path(tmp), "tree", quiet=True)
+            tree = router_state.load_manifest(Path(tmp), "tree")
+        except (OSError, RuntimeError, subprocess.CalledProcessError):
+            return None
+    root = Path(tree["root"])
+    return {name: entry for name, entry in tree["files"].items() if root / name not in own}
+
+
+def needs_review(args, text):
+    """For a turn that ended normally without a report: is there work for the parent to
+    grade? Not when the text is empty or a provider error, nor on an untouched write run."""
+    if not text.strip() or provider_retries_exhausted(text) or unavailable_signature(text):
+        return False
+    if args.sandbox == "read-only":
+        return True
+    after = worktree_files(args)
+    return None not in (args.files_before, after) and args.files_before != after
+
+
+def extract_report(args, message):
+    command = [ROOT / "scripts" / "extract-report", message, args.report]
+    extracted = subprocess.run(command, text=True, capture_output=True)
+    if (
+        extracted.returncode
+        and "TYPE: MISSING_STRUCTURED_REPORT" in extracted.stdout
+        and needs_review(args, message.read_text())
+    ):
+        extracted = subprocess.run([*command, "needs-review"], text=True, capture_output=True)
     sys.stdout.write(extracted.stdout)
     sys.stderr.write(extracted.stderr)
     return extracted.returncode
 
 
-def extract_report_text(text, raw_log, report):
+def extract_report_text(args, text):
     begin = "ROUTER_REPORT_BEGIN"
     end = "ROUTER_REPORT_END"
     start = text.find(begin)
@@ -118,9 +164,9 @@ def extract_report_text(text, raw_log, report):
     if start >= 0 and stop > start:
         inner = text[start + len(begin) : stop].strip("\n")
         text = f"{begin}\n{inner}\n{end}\n"
-    message = raw_log.with_suffix(raw_log.suffix + ".message")
+    message = message_path(args.raw_log)
     message.write_text(text)
-    return extract_report(message, report)
+    return extract_report(args, message)
 
 
 def acpx_path():
@@ -543,6 +589,8 @@ def run_acpx_process(command, args, raw, deadline, debug=None):
                 "failure_reason": "PROVIDER_ERROR",
                 "failure": "delegate's model provider failed after the harness exhausted its retries",
             })
+        if needs_review(args, combined):
+            return finish({"exit_code": exit_code, "report_text": combined})
         return finish({
             "exit_code": 1,
             "failure_reason": "MISSING_STRUCTURED_REPORT",
@@ -636,7 +684,19 @@ def _git_run(args, cwd):
     )
 
 
-def git_state(cwd):
+def _remote_refs(cwd, allowed_branch):
+    """Sha of the current upstream, and of the allowed branch on any remote, by ref name."""
+    upstream = _git_run(["rev-parse", "-q", "--symbolic-full-name", "@{u}"], cwd).stdout.strip()
+    patterns = [upstream] if upstream else []
+    if allowed_branch:
+        patterns.append(f"refs/remotes/*/{allowed_branch}")
+    if not patterns:
+        return {}
+    listed = _git_run(["for-each-ref", "--format=%(refname) %(objectname)", *patterns], cwd)
+    return dict(line.split(" ", 1) for line in listed.stdout.splitlines())
+
+
+def git_state(cwd, allowed_branch=None):
     cwd = Path(cwd)
     inside = _git_run(["rev-parse", "--is-inside-work-tree"], cwd)
     if inside.stdout.strip() != "true":
@@ -652,16 +712,19 @@ def git_state(cwd):
         "branch": branch,
         "head": head,
         "upstream": upstream,
+        "remote_refs": _remote_refs(cwd, allowed_branch),
         "stash": stash_result.stdout,
     }
 
 
-def git_violations(cwd, before, after):
+def git_violations(cwd, before, after, allowed_branch=None):
     if before is None or after is None:
         return []
     cwd = Path(cwd)
     violations = []
-    if before["branch"] != after["branch"]:
+    switched = before["branch"] != after["branch"]
+    named = switched and bool(allowed_branch) and after["branch"] == allowed_branch
+    if switched and not named:
         violations.append("branch changed")
     if before["head"] and after["head"]:
         if (
@@ -679,7 +742,15 @@ def git_violations(cwd, before, after):
             ).stdout.strip()
         ):
             violations.append("merge commit created")
-    if before["upstream"] and after["upstream"]:
+    if named:
+        # @{u} now names another branch's remote, so check each ref seen before the run
+        # against itself. 1 = not an ancestor; a ref that is gone gives 128.
+        if any(
+            _git_run(["merge-base", "--is-ancestor", sha, ref], cwd).returncode == 1
+            for ref, sha in before["remote_refs"].items()
+        ):
+            violations.append("force-push")
+    elif before["upstream"] and after["upstream"]:
         if (
             _git_run(
                 ["merge-base", "--is-ancestor", before["upstream"], after["upstream"]],
@@ -711,7 +782,7 @@ def run_ajax(args):
         return None
     debug = debug_log_path(args.raw_log)
     args.raw_log.parent.mkdir(parents=True, exist_ok=True)
-    message = args.raw_log.with_suffix(args.raw_log.suffix + ".message")
+    message = message_path(args.raw_log)
     message.unlink(missing_ok=True)
     routing = {"task_id": args.parent_task_id, "risk": args.risk, "run_id": args.run_id}
     command = [ajax, "delegate", "spawn", "--harness", args.tool, "--model", args.model,
@@ -767,7 +838,7 @@ def run_ajax(args):
     code = result.returncode
     emit_debug(debug, f"ajax run={run_id} tool={args.tool} model={args.model} exit={code}")
     if code == 0:
-        code = extract_report_text(text, args.raw_log, args.report)
+        code = extract_report_text(args, text)
         emit_debug(debug, f"extract-report exit={code}")
         return code
     if code == 124:
@@ -839,7 +910,7 @@ def run_acpx(args):
             return outcome.get("exit_code", 1)
         last_report = outcome.get("report_text") or ""
 
-    code = extract_report_text(last_report, args.raw_log, args.report)
+    code = extract_report_text(args, last_report)
     emit_debug(debug, f"extract-report exit={code}")
     if code == 0:
         emit_debug(debug, "complete")
@@ -866,7 +937,7 @@ def main():
     parser.add_argument(
         "--timeout-seconds",
         type=float,
-        help="default: 2700 for local/ models, else 900",
+        help="default: 2700 for local/ models (also their minimum), else 900",
     )
     parser.add_argument("--term-grace-seconds", type=float, default=5)
     parser.add_argument(
@@ -895,6 +966,11 @@ def main():
     )
     parser.add_argument("--risk", help="routing risk, passed to ajax delegate")
     parser.add_argument(
+        "--allowed-branch",
+        type=validate_allowed_branch,
+        help="the one branch the delegate may switch to; not main, master, or ajax/*",
+    )
+    parser.add_argument(
         "--stall-seconds",
         type=float,
         help="seconds without ACP activity before emitting stalled "
@@ -908,17 +984,19 @@ def main():
         args.stall_seconds = LOCAL_STALL_SECONDS if local else DEFAULT_STALL_SECONDS
     if not 0 < args.timeout_seconds <= 86400:
         parser.error("--timeout-seconds must be between 0 and 86400")
+    args.timeout_seconds = floor_timeout_seconds(args.model, args.timeout_seconds)
     if not 0 <= args.term_grace_seconds <= 30:
         parser.error("--term-grace-seconds must be between 0 and 30")
     if not 0 < args.stall_seconds <= 3600:
         parser.error("--stall-seconds must be between 0 and 3600")
 
-    before = git_state(Path.cwd())
+    args.files_before = None if args.sandbox == "read-only" else worktree_files(args)
+    before = git_state(Path.cwd(), args.allowed_branch)
     exit_code = run_ajax(args)
     if exit_code is None:
         exit_code = run_acpx(args)
     after = git_state(Path.cwd())
-    violations = git_violations(Path.cwd(), before, after)
+    violations = git_violations(Path.cwd(), before, after, args.allowed_branch)
     if violations:
         summary = "; ".join(violations)
         debug = debug_log_path(args.raw_log)
