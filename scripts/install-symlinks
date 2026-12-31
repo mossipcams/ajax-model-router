@@ -53,19 +53,35 @@ timestamp() {
   date -u +%Y%m%dT%H%M%SZ
 }
 
-source_for() {
-  local base="$1"
-  local name="$2"
+prune_dead_canonical_links() {
+  local dir="$1"
+  [[ -d "$dir" ]] || return 0
+  python3 - "$CANONICAL" "$dir" <<'PY'
+import os
+import sys
 
-  case "$base" in
-    .agents|.cursor|.codex|.claude) ;;
-    *)
-      echo "error: no source configured for $base/skills/$name" >&2
-      return 1
-      ;;
-  esac
+canonical = os.path.realpath(sys.argv[1])
+prefix = canonical + os.sep
+dirpath = sys.argv[2]
 
-  echo "$CANONICAL/skills/$name"
+for name in os.listdir(dirpath):
+    link = os.path.join(dirpath, name)
+    if not os.path.islink(link):
+        continue
+    if os.path.exists(link):
+        continue
+    raw = os.readlink(link)
+    parent = os.path.realpath(os.path.dirname(link))
+    joined = os.path.join(parent, raw)
+    direct = os.path.join(
+        os.path.realpath(os.path.dirname(joined)),
+        os.path.basename(joined),
+    )
+    if not direct.startswith(prefix):
+        continue
+    os.unlink(link)
+    print(f"removed-dead-link: {link}")
+PY
 }
 
 link_path() {
@@ -129,59 +145,16 @@ link_path() {
   echo "created: $dest -> $source"
 }
 
-install_one() {
-  local base="$1"
-  local name="$2"
-  link_path "$TARGET/$base/skills/$name" "$(source_for "$base" "$name")"
-}
-
-install_script() {
-  local name="$1"
-  link_path "$TARGET/scripts/$name" "$CANONICAL/scripts/$name"
-}
-
 echo "canonical: $CANONICAL"
 echo "target: $TARGET"
 
-install_one ".agents" "model-router"
-for skill in \
-  "model-router" \
-  "cursor-delegate" \
-  "pi-delegate" \
-  "codex-delegate" \
-  "claude-delegate"
-do
-  install_one ".cursor" "$skill"
+prune_dead_canonical_links "$TARGET/scripts"
+for base in .agents .cursor .codex .claude; do
+  prune_dead_canonical_links "$TARGET/$base/skills"
 done
 
-for skill in \
-  "model-router" \
-  "cursor-delegate" \
-  "pi-delegate" \
-  "codex-delegate" \
-  "claude-delegate"
-do
-  install_one ".codex" "$skill"
-  install_one ".claude" "$skill"
-done
-
-# Skills invoke these as worktree-relative `scripts/...`; keep them wired to
-# the canonical router so any task worktree can dispatch without improvising.
-# Never self-link scripts when installing into this repo (would create loops).
-if [[ "$TARGET" != "$CANONICAL" ]]; then
-  for script in \
-    "run-delegate" \
-    "run-transaction" \
-    "delegate-snapshot" \
-    "delegate-delta" \
-    "check-report" \
-    "extract-report" \
-    "analyze-task" \
-    "router-log" \
-    "router-log-summary"
-  do
-    install_script "$script"
+for base in .agents .cursor .codex .claude; do
+  for skill in model-router root-cause; do
+    link_path "$TARGET/$base/skills/$skill" "$CANONICAL/skills/$skill"
   done
-else
-  echo "skipped-scripts: target is canonical router"
-fi
+done

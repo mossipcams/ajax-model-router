@@ -1,161 +1,143 @@
 #!/usr/bin/env python3
-"""Outcome and boundary contracts for the thin router control plane."""
-
-import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ROUTER = ROOT / "skills" / "model-router" / "SKILL.md"
-CHECK_REPORT = ROOT / "scripts" / "check-report"
+CHECK_CONTRACTS = ROOT / "scripts" / "check-contracts"
+ROUTER = ROOT / "skills/model-router" / "SKILL.md"
 
-VALID_COMPLETE = """\
-DELEGATE_REPORT:
-  STATUS: COMPLETE
-  CHANGED_FILES: [src/example.py]
-  VERIFICATION:
-    - TYPE: test
-      COMMAND: python -m unittest tests.test_example
-      RESULT: pass
-      DETAILS: ok
-  CONCERNS: []
-"""
+MODEL_IDS = (
+    "claude-opus-4-8",
+    "gpt-7",
+    "gemini-3-pro",
+    "deepseek-v5",
+    "opencode-go/kimi",
+    "gpt-6-astra",
+    "claude-haiku-5-5",
+    "composer-2.5",
+    "deepseek-v4.1-flash",
+    "local/current",
+    "qwen3-coder",
+)
+
+BASE_URLS = (
+    "http://example.com",
+    "https://api.example.com/v1",
+    "localhost:8080",
+    "127.0.0.1:18000",
+)
+
+DELETED_SCRIPTS = (
+    "run-delegate",
+    "run-transaction",
+    "delegate-snapshot",
+    "delegate-delta",
+    "check-report",
+    "extract-report",
+    "analyze-task",
+    "check-routes",
+    "router-log",
+    "router-log-summary",
+    "setup-gliner",
+)
 
 
 class ContractTests(unittest.TestCase):
-    def test_one_execution_decision_leads_to_execute(self):
-        text = ROUTER.read_text()
-        self.assertIn("route → execute → verify", text)
-        self.assertIn("EXECUTION:", text)
-        self.assertNotIn("GATHER_EVIDENCE", text)
-        self.assertNotIn("BUILD_PACKET", text)
-        self.assertNotIn("CRITIQUE_PACKET", text)
-        # No multi-stage reroute theater between route and execute.
-        self.assertIn("Do not reroute between artificial lifecycle stages.", text)
-
-    def test_parent_must_not_pre_explore_before_dispatch(self):
-        text = ROUTER.read_text()
-        self.assertIn(
-            "Before dispatch, the parent must not Grep, Read, or search the repository",
-            text,
+    def test_real_repo_passes_check_contracts(self):
+        result = subprocess.run(
+            [CHECK_CONTRACTS], text=True, capture_output=True, cwd=ROOT
         )
-        self.assertIn("do not explore to perfect scope first", text)
-        self.assertIn("no pre-dispatch repo exploration", text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("contract checks passed", result.stdout)
 
-    def test_delegate_autonomy_inside_scope(self):
-        text = ROUTER.read_text()
-        for phrase in (
-            "Investigate the repository as needed.",
-            "Choose the implementation approach.",
-            "Run appropriate verification.",
-            "delegate owns investigation, edit selection, test selection, and",
+    def test_deleted_directories_absent(self):
+        for name in (
+            "claude-delegate",
+            "codex-delegate",
+            "cursor-delegate",
+            "pi-delegate",
         ):
-            self.assertIn(phrase, text)
-        self.assertNotIn("Follow Code anchors when provided.", text)
-        self.assertNotIn("Edit instructions", text)
+            self.assertFalse((ROOT / "skills" / name).exists(), name)
+        self.assertFalse((ROOT / "libexec").exists())
+        self.assertFalse((ROOT / "config").exists())
 
-    def test_scope_expansion_rejected(self):
-        text = ROUTER.read_text()
-        self.assertIn(
-            "Stop if completing the task requires expanding beyond the allowed scope.",
-            text,
-        )
-        self.assertIn("Expanding scope requires a new `EXECUTION`.", text)
-
-    def test_reroute_after_executor_failure(self):
-        text = ROUTER.read_text()
-        self.assertIn("the selected executor fails", text)
-        self.assertIn("reroute once via `FALLBACK`", text)
-        self.assertIn("Stop after two failed execute rounds", text)
-
-    def test_proportional_review_by_risk(self):
-        text = ROUTER.read_text()
-        self.assertIn("## Risk-based review", text)
-        self.assertIn("Delegate verification is sufficient by default.", text)
-        self.assertIn("Parent reads all changed hunks.", text)
-        self.assertIn("Parent independently reviews affected behavior.", text)
-        self.assertIn(
-            "Do not apply high-risk ceremony to routine changes.", text
-        )
-
-    def test_absent_obsolete_packet_and_tdd_requirements(self):
-        text = ROUTER.read_text()
-        for forbidden in (
-            "tdd-implementation-packet",
-            "PACKET_STATUS",
-            "TEST_FIRST",
-            "PACKET_REVIEW",
-            "dispatch_level",
-            "estimated_lines",
-            "R-SIZE-SPLIT",
-            "check-packet",
-            "check-dispatch",
-        ):
-            self.assertNotIn(forbidden, text)
-        self.assertFalse((ROOT / "skills" / "tdd-implementation-packet").exists())
-        self.assertFalse((ROOT / "scripts" / "check-packet").exists())
-        self.assertFalse((ROOT / "scripts" / "check-dispatch").exists())
-        self.assertFalse((ROOT / "CALIBRATION.md").exists())
-
-    def test_codex_uses_requested_model_and_xhigh_effort(self):
-        router = ROUTER.read_text()
-        adapter = (ROOT / "skills" / "codex-delegate" / "SKILL.md").read_text()
-        self.assertIn("| `CODEX` | `gpt-6-astra` |", router)
-        self.assertNotIn("gpt-5.5", router)
-        self.assertIn("--reasoning-effort xhigh", adapter)
-        self.assertIn("--tool codex", adapter)
-        self.assertIn("acpx", adapter)
-        self.assertIn("workspace-write", adapter)
-        self.assertNotIn("packet-critique", adapter)
-        self.assertNotIn("codex app-server", adapter)
-
-    def test_implementation_lane_defaults_to_cursor(self):
-        rows = []
-        for line in ROUTER.read_text().splitlines():
-            if not line.startswith("| `R-"):
-                continue
-            cells = [cell.strip().strip("`") for cell in line.strip("|").split("|")]
-            rows.append(cells)
-        ids = [row[0] for row in rows]
-        self.assertLess(ids.index("R-QWEN"), ids.index("R-DEEPSEEK-FALLBACK"))
-        self.assertLess(ids.index("R-QWEN"), ids.index("R-HAIKU"))
-        self.assertLess(ids.index("R-HAIKU"), ids.index("R-CURSOR"))
-        self.assertNotIn("R-SENSOR", ids)
-        cursor = next(row for row in rows if row[0] == "R-CURSOR")
-        self.assertEqual(cursor[2], "cursor")
-        self.assertEqual(cursor[3], "CURSOR")
-
-    def test_check_report_requires_verification_for_complete(self):
+    def _run_in_temp_root(self, skill_text):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "report.yaml"
-            path.write_text(VALID_COMPLETE)
+            tmp_root = Path(tmp) / "repo"
+            tmp_root.mkdir()
+            skill_dir = tmp_root / "skills" / "model-router"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(skill_text)
+            scripts = tmp_root / "scripts"
+            scripts.mkdir()
+            shutil.copy2(CHECK_CONTRACTS, scripts / "check-contracts")
             result = subprocess.run(
-                [CHECK_REPORT, path], text=True, capture_output=True
+                [scripts / "check-contracts"],
+                text=True,
+                capture_output=True,
+                cwd=tmp_root,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.returncode, result.stderr
 
-            bad = Path(tmp) / "bad.yaml"
-            bad.write_text(
-                "DELEGATE_REPORT:\n"
-                "  STATUS: COMPLETE\n"
-                "  CHANGED_FILES: []\n"
-                "  VERIFICATION: []\n"
-                "  CONCERNS: []\n"
-            )
-            result = subprocess.run(
-                [CHECK_REPORT, bad], text=True, capture_output=True
-            )
-            self.assertNotEqual(result.returncode, 0)
+    def test_fails_for_each_model_id_example(self):
+        base = ROUTER.read_text()
+        for model_id in MODEL_IDS:
+            rc, stderr = self._run_in_temp_root(base + f"\n{model_id}\n")
+            self.assertEqual(rc, 1, (model_id, stderr))
+            self.assertIn("forbidden:", stderr)
+            self.assertIn(model_id, stderr)
 
-    def test_route_table_has_no_packet_stages(self):
-        actions = re.findall(r"\| `R-[A-Z-]+` \|.*?\| `(parent|cursor|codex|pi|—)` \|", ROUTER.read_text())
-        self.assertTrue(actions)
-        text = ROUTER.read_text()
-        self.assertNotRegex(text, r"ACTION:.*GATHER_EVIDENCE")
-        self.assertNotRegex(text, r"ACTION:.*BUILD_PACKET")
+    def test_fails_for_each_base_url_form(self):
+        base = ROUTER.read_text()
+        for url in BASE_URLS:
+            rc, stderr = self._run_in_temp_root(base + f"\nSee {url}\n")
+            self.assertEqual(rc, 1, (url, stderr))
+            self.assertIn("forbidden:", stderr)
+            self.assertIn(url, stderr)
+
+    def test_fails_for_each_deleted_script_name(self):
+        base = ROUTER.read_text()
+        for name in DELETED_SCRIPTS:
+            rc, stderr = self._run_in_temp_root(base + f"\nscripts/{name}\n")
+            self.assertEqual(rc, 1, (name, stderr))
+            self.assertIn("forbidden:", stderr)
+            self.assertIn(name, stderr)
+
+    def test_fails_for_libexec_name(self):
+        base = ROUTER.read_text()
+        rc, stderr = self._run_in_temp_root(base + "\nlibexec/foo\n")
+        self.assertEqual(rc, 1, stderr)
+        self.assertIn("forbidden:", stderr)
+        self.assertIn("libexec", stderr)
+
+    def test_fails_at_91_lines_with_and_without_trailing_newline(self):
+        base_lines = ROUTER.read_text().splitlines()
+        pad_count = 91 - len(base_lines)
+        padded_body = "\n".join(base_lines + ["# pad"] * pad_count)
+        self.assertEqual(len(padded_body.splitlines()), 91)
+
+        rc, stderr = self._run_in_temp_root(padded_body)
+        self.assertEqual(rc, 1, stderr)
+        self.assertIn("forbidden:", stderr)
+        self.assertIn("91", stderr)
+
+        rc, stderr = self._run_in_temp_root(padded_body + "\n")
+        self.assertEqual(rc, 1, stderr)
+        self.assertIn("forbidden:", stderr)
+        self.assertIn("91", stderr)
+
+    def test_passes_at_90_lines_with_padding(self):
+        lines = ROUTER.read_text().splitlines()
+        bare_names = "cursor deepseek codex haiku Claude"
+        pad_count = 90 - len(lines) - 1
+        skill = "\n".join(lines + [bare_names] + ["# pad"] * pad_count) + "\n"
+        self.assertEqual(len(skill.splitlines()), 90)
+        rc, stderr = self._run_in_temp_root(skill)
+        self.assertEqual(rc, 0, stderr)
 
 
 if __name__ == "__main__":

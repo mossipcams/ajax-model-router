@@ -1,4 +1,4 @@
 interface:
   display_name: "Model Router"
-  short_description: "Thin control plane: agent, model, risk, scope, verify, fallback"
-  default_prompt: "Use $model-router to emit one EXECUTION decision, then execute and verify."
+  short_description: "When and how to delegate work with ajax delegate inside an Ajax task"
+  default_prompt: "Use $model-router to decide what to delegate with ajax delegate, and whether to accept the result."
