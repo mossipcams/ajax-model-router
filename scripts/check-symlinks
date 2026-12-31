@@ -44,21 +44,6 @@ print(os.path.realpath(sys.argv[1]))
 PY
 }
 
-source_for() {
-  local base="$1"
-  local name="$2"
-
-  case "$base" in
-    .agents|.cursor|.codex|.claude) ;;
-    *)
-      echo "error: no source configured for $base/skills/$name" >&2
-      return 1
-      ;;
-  esac
-
-  echo "$CANONICAL/skills/$name"
-}
-
 check_no_ancestor_links() {
   local base link resolved
   shopt -s nullglob
@@ -107,59 +92,15 @@ check_link() {
 check_one() {
   local base="$1"
   local name="$2"
-  check_link "$TARGET/$base/skills/$name" "$(source_for "$base" "$name")"
-}
-
-check_script() {
-  local name="$1"
-  check_link "$TARGET/scripts/$name" "$CANONICAL/scripts/$name"
+  check_link "$TARGET/$base/skills/$name" "$CANONICAL/skills/$name"
 }
 
 echo "canonical: $CANONICAL"
 echo "target: $TARGET"
 
 check_no_ancestor_links
-check_one ".agents" "model-router"
-for skill in \
-  "model-router" \
-  "cursor-delegate" \
-  "pi-delegate" \
-  "codex-delegate" \
-  "claude-delegate"
-do
-  check_one ".cursor" "$skill"
-done
-
-for skill in \
-  "model-router" \
-  "cursor-delegate" \
-  "pi-delegate" \
-  "codex-delegate" \
-  "claude-delegate"
-do
-  check_one ".codex" "$skill"
-  check_one ".claude" "$skill"
-done
-
-for script in \
-  "run-delegate" \
-  "run-transaction" \
-  "delegate-snapshot" \
-  "delegate-delta" \
-  "check-report" \
-  "extract-report" \
-  "analyze-task" \
-  "router-log" \
-  "router-log-summary"
-do
-  if [[ "$TARGET" == "$CANONICAL" ]]; then
-    # Canonical repo owns the real scripts; only verify they exist.
-    if [[ ! -f "$CANONICAL/scripts/$script" ]]; then
-      echo "missing-source: $CANONICAL/scripts/$script"
-      exit 1
-    fi
-    echo "ok-canonical-script: $CANONICAL/scripts/$script"
-  else
-    check_script "$script"
-  fi
+for base in .agents .cursor .codex .claude; do
+  for skill in model-router root-cause; do
+    check_one "$base" "$skill"
+  done
 done
